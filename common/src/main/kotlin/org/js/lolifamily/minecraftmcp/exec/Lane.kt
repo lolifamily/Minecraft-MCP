@@ -32,6 +32,11 @@ class Lane internal constructor(override val name: String, private val liveProbe
      *  removed alongside [active] everywhere — an eval parked here is exactly as live as one still queued. */
     private val stepped = ConcurrentLinkedQueue<EvalTask>()
 
+    /** Evals that ended early owing a cleanup ([EvalTask.needsUnwind]). Served after the live evals, on the budget
+     *  they left — a slow `finally` must never cost a live eval its turn. Only [stepAll] fills it; a reap drops it
+     *  unserved. */
+    private val disposing = ConcurrentLinkedQueue<EvalTask>()
+
     /** What the last heartbeat handed in — the `MinecraftServer` on the server lane, the `Minecraft` on
      *  client/render; null before the first pump. Checked every pump because [isReady] and `run_command` read it
      *  from the HTTP thread, and both must get a current value on an idle lane too.
@@ -84,7 +89,8 @@ class Lane internal constructor(override val name: String, private val liveProbe
         // from the HTTP thread, and an idle lane is exactly when the session's first submission arrives.
         if (source.get() !== self) source = WeakReference(self)   // a new reference only when the source changes
 
-        if (active.isEmpty()) { // isEmpty, not size == 0: ConcurrentLinkedQueue.size() walks the chain
+        // isEmpty, not size == 0: ConcurrentLinkedQueue.size() walks the chain. Cleanup still owed is work too.
+        if (active.isEmpty() && disposing.isEmpty()) {
             TimeoutGuard.idle(guardLane())
             return
         }
@@ -106,7 +112,7 @@ class Lane internal constructor(override val name: String, private val liveProbe
      *  one tick thread, so their combined time is what would freeze it. The guard inlined into each script reads
      *  this lane's kill-id field, which beginFrame's watchdog writes when the budget elapses (see TimeoutGuard).
      *  Drains to empty, so an eval that finishes compiling mid-pump runs this tick instead of waiting out a
-     *  heartbeat.
+     *  heartbeat. Then the cleanup owed in [disposing], on whatever budget the live evals left.
      *
      *  Whatever this loop polls is epoch-current: [offerOrReap] is the only door into `active` and refuses a
      *  stale task, and [currentEpoch]'s sole writer ([reapOnStop]) runs on this thread outside any pump. */
@@ -116,32 +122,18 @@ class Lane internal constructor(override val name: String, private val liveProbe
             TimeoutGuard.beginFrame(gl) // inside the try: begin/end must pair or the frame depth leaks
             while (true) {
                 val t = active.poll() ?: break
-                // Budget already gone, so this eval gets no step this tick. End it rather than defer it: a
-                // skipped tick would silently gap a cross-tick series, and a loud failure beats a silent gap.
-                // Its own bytecode never ran, so it must not read the offender's "spread the work" advice.
-                if (TimeoutGuard.tripped(gl)) {
-                    t.kill("tick budget spent by other evals before its turn — retry")
-                    continue
+                if (stepOnce(t, gl)) {
+                    stepped.offer(t)
+                } else if (t.needsUnwind) {
+                    disposing.offer(t)
                 }
-                val startedAt = System.nanoTime()
-                val prevStep = TimeoutGuard.enterStep(gl, t.id)
-                val done: Boolean = try {
-                    t.pumpStep()
-                } catch (th: Throwable) {
-                    // A tripped frame owns the report even here: what escaped is downstream of the
-                    // interruption, and naming it would replace "the tick stood frozen" with a symptom.
-                    if (TimeoutGuard.tripped(gl)) t.reportTimeout(System.nanoTime() - startedAt) else t.fail(th)
-                    continue
-                } finally {
-                    TimeoutGuard.exitStep(gl, prevStep)   // restore, not clear: steps nest — see TimeoutGuard
-                }
-                // The budget elapsed inside that step — the check above proves it hadn't before. It ends as
-                // a timeout whether or not the guard actually got to fire — see EvalTask.reportTimeout.
-                if (TimeoutGuard.tripped(gl) && !t.errored) {
-                    t.reportTimeout(System.nanoTime() - startedAt)
-                    continue
-                }
-                if (done) t.finish() else stepped.offer(t)
+            }
+            // Each cleanup is a guarded step of its own eval, so a `finally` that loops is cut short like any step;
+            // once the budget is spent, the rest wait for the next tick.
+            while (!TimeoutGuard.tripped(gl)) {
+                val t = disposing.poll() ?: break
+                val prev = TimeoutGuard.enterStep(gl, t.id)
+                try { t.unwind() } finally { TimeoutGuard.exitStep(gl, prev) }
             }
         } finally {
             // Ahead of endFrame, which can throw: `stepped` has no other exit, and what stays there is never
@@ -153,15 +145,49 @@ class Lane internal constructor(override val name: String, private val liveProbe
         }
     }
 
+    /** One live eval's turn. True when it stays on the lane for another; false once it has ended, by whichever
+     *  route — what an ended eval is still owed is [stepAll]'s call. */
+    private fun stepOnce(t: EvalTask, gl: GuardLane): Boolean {
+        // Budget already gone, so this eval gets no step this tick. End it rather than defer it: a skipped tick
+        // would silently gap a cross-tick series, and a loud failure beats a silent gap. Its own bytecode never
+        // ran, so it must not read the offender's "spread the work" advice.
+        if (TimeoutGuard.tripped(gl)) {
+            t.kill("tick budget spent by other evals before its turn — retry")
+            return false
+        }
+        val startedAt = System.nanoTime()
+        val prevStep = TimeoutGuard.enterStep(gl, t.id)
+        val done: Boolean = try {
+            t.pumpStep()
+        } catch (th: Throwable) {
+            // A tripped frame owns the report even here: what escaped is downstream of the
+            // interruption, and naming it would replace "the tick stood frozen" with a symptom.
+            if (TimeoutGuard.tripped(gl)) t.reportTimeout(System.nanoTime() - startedAt) else t.fail(th)
+            return false
+        } finally {
+            TimeoutGuard.exitStep(gl, prevStep)   // restore, not clear: steps nest — see TimeoutGuard
+        }
+        // The budget elapsed inside that step — the check above proves it hadn't before. It ends as
+        // a timeout whether or not the guard actually got to fire — see EvalTask.reportTimeout.
+        if (TimeoutGuard.tripped(gl) && !t.errored) {
+            t.reportTimeout(System.nanoTime() - startedAt)
+            return false
+        }
+        if (done) t.finish()
+        return !done
+    }
+
     /** Which timeout kill-id lane this is: the server lane runs on the Server thread; the client and render
      *  lanes share the Render thread → RENDER. Known from the lane name at submit time, so it's baked into the
      *  script's inlined guard at compile/instrument time (no thread sniffing on its hot path). */
     private fun guardLane(): GuardLane = if ("server" == name) GuardLane.SERVER else GuardLane.RENDER
 
-    /** Kill and drop every active eval. Safe from any thread: drains concurrent queues; `kill` is idempotent.
-     *  Two callers: an auth revoke (on the pump thread, which keeps pumping and so self-heals any straggler
-     *  still compiling), and [reapOnStop]. */
+    /** Kill and drop every active eval, and any cleanup still owed — a revoke forbids it, and past a stop no pump is
+     *  left to run it. Safe from any thread: drains concurrent queues; `kill` is idempotent. Two callers: an auth
+     *  revoke (on the pump thread, which keeps pumping and so self-heals any straggler still compiling), and
+     *  [reapOnStop]. */
     private fun reapAll(reason: String): Long {
+        disposing.clear()
         var count = 0L
         // [stepped] first: a pump flushing concurrently moves tasks stepped -> active, so taking active last
         // still catches whatever crossed over.

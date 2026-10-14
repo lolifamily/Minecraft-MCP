@@ -28,7 +28,7 @@ configurations.create("mcpKotlin") {
     // tiny-remapper's transitive ASM (9.9.1) caps at class-file major 69, past which every REPL bytecode pass
     // degrades silently. All three that survive the asm-util exclude: ASM minors are not mixable.
     resolutionStrategy.force(
-        "org.ow2.asm:asm:9.10.1", "org.ow2.asm:asm-tree:9.10.1", "org.ow2.asm:asm-commons:9.10.1",
+        "org.ow2.asm:asm:9.11", "org.ow2.asm:asm-tree:9.11", "org.ow2.asm:asm-commons:9.11",
     )
     // Substitution rather than exclude-plus-add: the two carry different group ids, so Gradle would stage both
     // and leave load order to pick a winner.
@@ -54,13 +54,13 @@ dependencies {
     "commonKotlin"(project(mapOf("path" to ":common", "configuration" to "commonKotlin")))
     "bridgeJar"(project(":bridge"))
     // execute_code on a Java 25+ runtime needs 2.4.10 or newer.
-    "mcpKotlin"("org.jetbrains.kotlin:kotlin-scripting-jvm-host:2.4.20") {
+    "mcpKotlin"("org.jetbrains.kotlin:kotlin-scripting-jvm-host:2.4.21") {
         // compiler-embeddable declares it for the CLI daemon path; an in-process host never reaches it.
         exclude(group = "org.jetbrains.kotlin", module = "kotlin-daemon-embeddable")
     }
     // kotlin-compiler-embeddable drags in its BOOTSTRAP kotlin-reflect (1.6.10) transitively — a version skew against
     // the stdlib. Pin reflect to the stdlib's version; Gradle's highest-version conflict resolution evicts 1.6.10.
-    "mcpKotlin"("org.jetbrains.kotlin:kotlin-reflect:2.4.20")
+    "mcpKotlin"("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
     // tiny-remapper (+ asm + mapping-io transitively) for runtime mojmap->intermediary remap of compiled script
     // bytecode on non-mojmap production runtimes. Staged into build/mcp-kotlin alongside the scripting stack.
     "mcpKotlin"("net.fabricmc:tiny-remapper:0.14.1") {
@@ -69,7 +69,7 @@ dependencies {
     }
     // Kotlin private/protected access: kotlin-metadata-jvm read/modify/writes the @Metadata visibility in the
     // access-widen overlay. Masking-loader tool lib, rides in mcp-kotlin.
-    "mcpKotlin"("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.20")
+    "mcpKotlin"("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
     // The Analysis API, relocated by :common into compiler-embeddable's namespace. Compile-only for the same
     // reason as the compiler above (this loader re-compiles common's injected sources), and staged into
     // mcp-kotlin so the masking loader picks it up with no loader-side change.
@@ -116,6 +116,8 @@ tasks.named<Jar>("sourcesJar") {
     from(configurations["commonJava"])
     dependsOn(configurations["commonResources"])
     from(configurations["commonResources"])
+    dependsOn(configurations["commonKotlin"])
+    from(configurations["commonKotlin"])
 }
 
 // Stage the Kotlin scripting runtime into build/mcp-kotlin so the masking loader can load it off the module

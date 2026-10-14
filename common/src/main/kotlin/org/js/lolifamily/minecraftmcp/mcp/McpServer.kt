@@ -439,8 +439,9 @@ class McpServer private constructor() {
         } catch (e: ExecutionException) {
             Outcome("execute_code failed: ${e.cause ?: e}", true)
         } catch (_: IOException) {
-            // The client is gone: cancel as its notifications/cancelled would, and answer nobody.
-            handle.cancel()
+            // The client is gone: cancel as its notifications/cancelled would, seal the output nobody will read, and
+            // answer nobody.
+            handle.dispose()
             return null
         } finally {
             inflight.remove(key, handle)

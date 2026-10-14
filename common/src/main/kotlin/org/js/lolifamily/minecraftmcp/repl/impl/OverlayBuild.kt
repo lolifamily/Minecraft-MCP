@@ -31,7 +31,7 @@ internal class OverlayBuild(
  * the others instead of after them. Reserve 2 cores for the game.
  */
 internal fun buildShards(stale: List<Shard>, out: Map<Shard, File>, ctx: OverlayBuild): Int {
-    if (stale.isEmpty()) return 0 // only the mixin jar was missing
+    if (stale.isEmpty()) return 0 // every shard hit: only the mixin jar is rebuilt
     val pool = stale.sortedByDescending { it.members.size }
     val written = AtomicInteger(0)
     val cursor = AtomicInteger(0)

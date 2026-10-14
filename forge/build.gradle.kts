@@ -7,7 +7,7 @@ plugins {
     id("net.minecraftforge.gradle") version "[7.0.29,8.0)"   // FG7 (stateless, mavenized toolchain)
     id("multiloader-loader")
     id("net.minecraftforge.jarjar") version "0.2.3"          // FG7: jar-in-jar is a standalone plugin
-    id("net.minecraftforge.renamer") version "1.1.7"         // FG7: feeds official→srg mappings to the mixin AP
+    id("net.minecraftforge.renamer") version "1.1.8"         // FG7: feeds official→srg mappings to the mixin AP
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.dokka")
 }
@@ -118,15 +118,15 @@ dependencies {
     // -PnoKotlinJij skips the kotlin pair, leaving it to the platform's provider — deliberately without declaring
     // a dependency on it in exchange.
     if (!providers.gradleProperty("noKotlinJij").isPresent) {
-        "jarJar"("org.jetbrains.kotlin:kotlin-stdlib:2.4.20") {
-            jarJarExt.configure(this) { setVersion("2.4.20") }
+        "jarJar"("org.jetbrains.kotlin:kotlin-stdlib:2.4.21") {
+            jarJarExt.configure(this) { setVersion("2.4.21") }
             // Drop annotations (kotlin-stdlib's transitive) — its module clashes with MC's on forge's module path.
             exclude(group = "org.jetbrains", module = "annotations")
         }
         // kotlin-reflect too: kotlin reflection resolves its impl through the stdlib's OWN loader, so reflect must
         // sit on the SAME loader as stdlib — a stdlib-only game loader breaks reflection (see MaskingClassLoader).
-        "jarJar"("org.jetbrains.kotlin:kotlin-reflect:2.4.20") {
-            jarJarExt.configure(this) { setVersion("2.4.20") }
+        "jarJar"("org.jetbrains.kotlin:kotlin-reflect:2.4.21") {
+            jarJarExt.configure(this) { setVersion("2.4.21") }
             exclude(group = "org.jetbrains", module = "annotations")
         }
     }
@@ -146,9 +146,6 @@ if (srgRuntime) {
         mappings(renamer.mixin.generatedMappings)
         archiveClassifier.set("srg")
     }
-    // Edge the renamer forgot: mergeMixinMappings reads compileJava's @Shadow tsrg but declares no dep on it
-    // (Util.toConfiguration strips the producer) — a latent race.
-    tasks.named("mergeMixinMappings") { dependsOn("compileJava") }
 }
 
 // Co-location: Java + Kotlin classes + resources (incl. META-INF/mods.toml) must ALL land in the

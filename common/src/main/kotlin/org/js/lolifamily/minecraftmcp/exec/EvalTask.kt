@@ -3,6 +3,8 @@ package org.js.lolifamily.minecraftmcp.exec
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.repl.EvalRender
 import org.js.lolifamily.minecraftmcp.repl.ReplBridge
+import org.js.lolifamily.minecraftmcp.repl.scope.McpScope
+import org.js.lolifamily.minecraftmcp.security.AuthGate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -20,6 +22,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * The result is an [Outcome] (text + isError), so every way an eval can end — clean finish, runtime
  * throw, compile failure, cancellation, reap — reports the right tools/call `isError` AND keeps whatever
  * was printed before it ended. Partial output is never dropped.
+ *
+ * Ending early is not cleaning up: a cross-tick body stopped mid-series still has its `finally` blocks ahead of it
+ * ([needsUnwind]). The driver runs them through [unwind] — a tick lane after its live evals, a parallel worker
+ * straight away.
  */
 internal class EvalTask(
     private val code: String,
@@ -55,11 +61,6 @@ internal class EvalTask(
 
     @Volatile
     private var dead = false
-
-    /** The dedicated worker thread driving this eval off-tick ([ParallelLane]); `null` for the heartbeat
-     *  lanes, whose evals run on the (never-interruptible) tick thread. Set once, before the worker starts. */
-    @Volatile
-    private var worker: Thread? = null
 
     /** Compile off the tick, then enqueue. The pump does the rest, on the tick thread. */
     fun start() {
@@ -126,7 +127,6 @@ internal class EvalTask(
         if (future.isDone) return
         dead = true
         future.complete(Outcome(true) { withOutput("killed: $reason") })
-        worker?.interrupt()
     }
 
     /**
@@ -139,17 +139,26 @@ internal class EvalTask(
      *    one under way stops before its next phase. Polled, not interrupted: `PlainEngine.compile` says why.
      *  - `dead = true` — observed at the next [pumpStep] entry. Enough for the heartbeat lanes and for a
      *    cross-tick iterator between elements.
-     *  - `worker?.interrupt()` — an off-tick [ParallelLane] worker can be blocked inside a single long step
-     *    (I/O, sleep, park) whose `pumpStep` boundary never arrives; interrupt unblocks it. Null for the
-     *    heartbeat lanes, whose tick thread must never be interrupted. `dead` is set before the interrupt, so
+     *  - an interrupt, sent by [ParallelLane] when [future] completes — its worker can be blocked inside a single
+     *    long step (I/O, sleep, park) whose `pumpStep` boundary never arrives; interrupt unblocks it. Heartbeat
+     *    lanes send none: their tick thread must never be interrupted. `dead` is set before the interrupt, so
      *    the woken worker sees a dead task and unwinds. Not a hard kill: a step that swallows the interrupt or
      *    spins without ever blocking can't be stopped — the JVM offers no safe forcible stop.
+     *
+     * None of them runs the body's cleanup: that is [unwind], the driver's to call on its own thread.
      */
     fun cancel() {
         if (future.isDone) return
         dead = true
         future.complete(Outcome(true) { withOutput("(cancelled)") })
-        worker?.interrupt()
+    }
+
+    /** [cancel] for a caller that will never read the outcome — a client that hung up — sealing the output unread
+     *  ([Capture.dispose]): left open, a writer that outlived the eval grows it for good. Seals even when the eval
+     *  had already finished, since nobody reads that outcome either. */
+    fun dispose() {
+        cancel()
+        out.dispose()
     }
 
     /** Whether this step already ended in a reported error — on a tripped frame, that the scriptguard's throw
@@ -190,16 +199,25 @@ internal class EvalTask(
         future.complete(Outcome(true) { EvalRender.combine(out.take(), report) })
     }
 
-    /** Re-interrupt a worker that outlived its [kill]. [kill] / [cancel] bail on an already-completed future, so
-     *  their single `interrupt()` is all an eval ever gets — and a step that swallowed it, or wasn't blocked
-     *  yet, needs another. Only pokes an already-dead task; a live one is still authorized. */
-    fun nudge() {
-        if (dead) worker?.interrupt()
-    }
+    /** Ended early with an [McpScope] body still suspended at a `yield`, so its `finally` blocks have not run (other
+     *  builders: [IterEval.scope]). Driver's thread only — the body's state is the driver's, unsynchronized. */
+    val needsUnwind: Boolean get() = dead && iterEval?.scope?.suspended == true
 
-    /** Publish the dedicated off-tick worker before it starts, so a [cancel] racing the first step has a
-     *  thread to interrupt. Only [ParallelLane] calls this; the heartbeat lanes leave [worker] null. */
-    fun bindWorker(t: Thread) { worker = t }
+    /** Run a [needsUnwind] body's `finally` blocks, once, on the driver's thread: the body runs on whatever thread
+     *  resumes it, so never from [cancel], whose caller is the HTTP thread. Skipped once authorization is gone — a
+     *  revoke ends the snippet's code, cleanup included. A cleanup that throws is only logged (class name, as the
+     *  pump logs): the caller already has its answer. */
+    fun unwind() {
+        if (!needsUnwind) return
+        val scope = iterEval?.scope ?: return
+        iterEval = null
+        if (!AuthGate.allowed) return
+        try {
+            scope.unwind()
+        } catch (t: Throwable) {
+            Constants.LOG.warn("[exec] eval {} cleanup threw ({})", id, t.javaClass.name)
+        }
+    }
 
     /** Captured output so far + a terminal `tail` marker, so a reap or cancel returns the same shape the
      *  normal-finish and mid-drive-throw paths do. Exactly one of those paths ever runs: the loser's deferred

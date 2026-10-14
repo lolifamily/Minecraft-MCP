@@ -43,6 +43,12 @@ class Capture {
         b.toString()
     }
 
+    /** Seal without the copy [take] makes, for an owner that will never read. No lock needed: later writers stop at
+     *  [write]'s first check, and one already inside the lock appends to a builder nobody holds any more. */
+    fun dispose() {
+        sb = null
+    }
+
     private fun write(x: CharSequence, newline: Boolean) {
         if (sb == null) return
         synchronized(lock) {

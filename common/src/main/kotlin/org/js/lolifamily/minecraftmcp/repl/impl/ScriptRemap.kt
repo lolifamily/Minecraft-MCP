@@ -127,13 +127,13 @@ private class SymbolIndex(classpath: List<File>) {
 }
 
 /** Immutable mapping tables + a lazily-built immutable MC hierarchy; each eval is a plain ASM ClassRemapper.
- *  Member lookups climb owner→ancestors (super first, then interfaces) and memoize. All state is immutable or
- *  a ConcurrentHashMap memo, so many lanes may remap concurrently. */
+ *  Member lookups climb owner→ancestors (super first, then interfaces); a game owner's answer is memoized, a
+ *  module's own is not ([ModuleRemapper]). All state is immutable or a ConcurrentHashMap memo, so many lanes may
+ *  remap concurrently. */
 private class FlatRemapper(
-    // Params, not properties: their only reader is the object expression below, which captures them directly.
-    classMap: Map<String, String>,
-    methodMap: Map<String, String>,
-    fieldMap: Map<String, String>,
+    private val classMap: Map<String, String>,
+    private val methodMap: Map<String, String>,
+    private val fieldMap: Map<String, String>,
     private val ignoreFieldDesc: Boolean,
     private val symbols: SymbolIndex,
 ) {
@@ -142,43 +142,55 @@ private class FlatRemapper(
     private val fieldMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val none = emptyArray<String>()
 
-    private val remapper = object : org.objectweb.asm.commons.Remapper(Opcodes.ASM9) {
-        override fun map(internalName: String): String = classMap[internalName] ?: internalName
-        override fun mapMethodName(owner: String, name: String, descriptor: String): String =
-            methodMemo.getOrPut("$owner $name $descriptor") {
-                resolve(owner, name, descriptor, methodMap, false).orEmpty()
-            }.ifEmpty { name }
-        override fun mapFieldName(owner: String, name: String, descriptor: String): String =
-            fieldMemo.getOrPut("$owner $name $descriptor") {
-                resolve(owner, name, descriptor, fieldMap, true).orEmpty()
-            }.ifEmpty { name }
-    }
-
     /** Remap every .class in [input] — bytecode AND `@Metadata`. Sidecar files (.kotlin_module etc.) ride
      *  along unchanged. */
     fun remap(input: Map<String, ByteArray>): Map<String, ByteArray> {
-        // Seed this module's own classes first: `class X : Item(...)` is an owner whose supers decide how its
+        // Collect this module's own classes first: `class X : Item(...)` is an owner whose supers decide how its
         // members map, and it exists in no jar [supersOf] can reach.
+        val own = HashMap<String, Array<String>>()
         for ((path, bytes) in input) {
-            if (path.endsWith(".class")) ClassReader(bytes).let { superCache[it.className] = directSupers(it) }
+            if (path.endsWith(".class")) ClassReader(bytes).let { own[it.className] = directSupers(it) }
         }
+        val remapper = ModuleRemapper(own)
         val out = LinkedHashMap<String, ByteArray>(input.size)
         for ((path, bytes) in input) {
             if (!path.endsWith(".class")) { out[path] = bytes; continue }
             val cr = ClassReader(bytes)
             val cw = ClassWriter(0)   // pure rename: frames/maxs stay valid, ClassRemapper remaps frame types
-            cr.accept(MetaRewriter(org.objectweb.asm.commons.ClassRemapper(cw, remapper)), 0)
+            cr.accept(MetaRewriter(org.objectweb.asm.commons.ClassRemapper(cw, remapper), remapper), 0)
             out[remapper.map(cr.className) + ".class"] = cw.toByteArray()
         }
         return out
+    }
+
+    /**
+     * One module's remap. ASM hands a callback nothing but owner, name and descriptor, so the module's own classes
+     * ([own], each to its direct supertypes) ride on the remapper. A member they own is resolved every time, never
+     * memoized: its key spells this eval's names, which no later eval asks for — and one reusing a name would get
+     * this module's answer.
+     */
+    private inner class ModuleRemapper(private val own: Map<String, Array<String>>) :
+        org.objectweb.asm.commons.Remapper(Opcodes.ASM9) {
+        override fun map(internalName: String): String = classMap[internalName] ?: internalName
+        override fun mapMethodName(owner: String, name: String, descriptor: String): String = member(owner, name, descriptor, false)
+        override fun mapFieldName(owner: String, name: String, descriptor: String): String = member(owner, name, descriptor, true)
+
+        private fun member(owner: String, name: String, desc: String, field: Boolean): String {
+            if (owner in own) return resolve(owner, name, desc, field) { own[it] ?: supersOf(it) } ?: name
+            // A game class never extends a module's, so a game owner's answer holds for every eval.
+            val memo = if (field) fieldMemo else methodMemo
+            return memo.getOrPut("$owner $name $desc") {
+                resolve(owner, name, desc, field) { supersOf(it) }.orEmpty()
+            }.ifEmpty { name }
+        }
     }
 
     /** Rewrites the `@Metadata` proto alongside the bytecode. Sits ABOVE the ClassRemapper, so the proto handed
      *  down is already in the runtime namespace: ASM remaps an annotation's Type values and nothing else, and
      *  `d1`/`d2` are plain strings it would pass straight through — which is what left kotlin-reflect resolving
      *  mojmap classifiers no non-mojmap runtime has, degrading to `???` or throwing with the name nowhere in the
-     *  message. */
-    private inner class MetaRewriter(sink: ClassVisitor) : ClassVisitor(Opcodes.ASM9, sink) {
+     *  message. [remapper] is the bytecode's, the only one that knows this module's classes. */
+    private inner class MetaRewriter(sink: ClassVisitor, private val remapper: ModuleRemapper) : ClassVisitor(Opcodes.ASM9, sink) {
         private var owner = "?"
         private var meta: MetaCapture? = null
 
@@ -193,7 +205,7 @@ private class FlatRemapper(
         }
 
         override fun visitEnd() {
-            meta?.let { cap -> cap.emit(super.visitAnnotation("Lkotlin/Metadata;", true), rewrite(cap, owner)) }
+            meta?.let { cap -> cap.emit(super.visitAnnotation("Lkotlin/Metadata;", true), rewrite(cap, owner, remapper)) }
             super.visitEnd()
         }
     }
@@ -207,12 +219,12 @@ private class FlatRemapper(
      * remapped, only reflection over that one class stays mojmap-blind. A throw must not escape — it would cost
      * the whole module its bytecode remap, which is the larger of the two.
      */
-    private fun rewrite(cap: MetaCapture, owner: String): Map<String, Any?>? {
+    private fun rewrite(cap: MetaCapture, owner: String, remapper: ModuleRemapper): Map<String, Any?>? {
         if (cap.kind != 1) return null
         return try {
             val parsed = KotlinClassMetadata.readStrict(cap.toMetadata()) as? KotlinClassMetadata.Class
                 ?: return null
-            KmRemap(remapper).rename(parsed.kmClass)
+            KmRemap(remapper).rename(parsed.kmClass, owner)
             val written = parsed.write()
             cap.fieldNames().associateWith { written.fieldOr(it, cap.original(it)) }
         } catch (t: Throwable) {
@@ -226,9 +238,8 @@ private class FlatRemapper(
     private fun directSupers(cr: ClassReader): Array<String> =
         cr.superName?.let { arrayOf(it, *cr.interfaces) } ?: cr.interfaces
 
-    /** [name]'s direct supertypes, cached. Three sources: the snippet's own classes, prefilled by [remap];
-     *  mc-symbols; and the game loader, which holds the only copy of a mod / loader type that subclasses MC.
-     *  A name none of them answers has no known supers → empty. */
+    /** [name]'s direct supertypes, cached. Two sources: mc-symbols; and the game loader, which holds the only copy
+     *  of a mod / loader type that subclasses MC. A name neither answers has no known supers → empty. */
     private fun supersOf(name: String): Array<String> = superCache.getOrPut(name) {
         symbols.read(name)?.let { return@getOrPut directSupers(ClassReader(it)) }
         // runCatching because a miss is this function's normal answer, and a throw would abort the whole remap.
@@ -245,7 +256,8 @@ private class FlatRemapper(
     }
 
     /** owner + all ancestors, transitively; first table hit wins (see class note on why first==correct). */
-    private fun resolve(owner: String, name: String, desc: String, table: Map<String, String>, field: Boolean): String? {
+    private fun resolve(owner: String, name: String, desc: String, field: Boolean, supers: (String) -> Array<String>): String? {
+        val table = if (field) fieldMap else methodMap
         val seen = HashSet<String>(8)
         val stack = ArrayDeque<String>()
         stack.addLast(owner)
@@ -255,8 +267,8 @@ private class FlatRemapper(
             table[if (field && ignoreFieldDesc) "$c $name" else "$c $name $desc"]?.let { return it }
             // Reversed so the stack pops the superclass before the interfaces — JVMS 5.4.3.3's order, which
             // decides it for a type whose superclass and an interface share a signature under two runtime names.
-            val supers = supersOf(c)
-            for (i in supers.indices.reversed()) stack.addLast(supers[i])
+            val direct = supers(c)
+            for (i in direct.indices.reversed()) stack.addLast(direct[i])
         }
         return null
     }

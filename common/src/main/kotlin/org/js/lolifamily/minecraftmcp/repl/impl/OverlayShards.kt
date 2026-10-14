@@ -25,8 +25,14 @@ internal sealed class Shard(val name: String, val members: List<CpEntry>) {
     class Env(members: List<CpEntry>) : Shard(ENV_SHARD, members)
 }
 
-/** Where each shard's jar is, and which of them have to be written. */
-internal class ShardPlan(val out: Map<Shard, File>, val stale: List<Shard>)
+/** Where each shard's jar is, which of them have to be written, and how many stamped jars have left the
+ *  classpath since. */
+internal class ShardPlan(val out: Map<Shard, File>, val stale: List<Shard>, val gone: Int) {
+    /** The cache is exactly what this classpath would build — checked both ways, since the mixin overlay is
+     *  built across every shard: a jar that left costs no shard anything, but what its mixins grafted is still
+     *  in that overlay, naming supertypes that no longer exist. */
+    val hit: Boolean get() = stale.isEmpty() && gone == 0
+}
 
 /** One mods.stamp line. Named rather than a tuple: same-typed fields in positional form are an argument order
  *  nobody can get wrong at a glance, and getting it wrong here reads back as a valid file.
@@ -89,7 +95,10 @@ internal fun resolveShards(dir: File, shards: List<Shard>, wantEnv: List<String>
         out[s] = hit ?: File(dir, s.name)
         if (hit == null) stale += s
     }
-    return ShardPlan(out, stale)
+    // The other direction: a row whose jar is no longer on the classpath. No shard misses it — see ShardPlan.hit
+    // for what does.
+    val current = shards.filterIsInstance<Shard.User>().mapNotNullTo(HashSet()) { it.src.contentKey }
+    return ShardPlan(out, stale, known.keys.count { it !in current })
 }
 
 /**

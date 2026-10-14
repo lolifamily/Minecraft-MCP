@@ -105,14 +105,12 @@ internal object PlainEngine {
     /** Everything reused across evals. Built once; the game classpath does not change under us. The
      *  [KotlinCoreEnvironment] is deliberately absent: nothing reads it, and the Disposer it registered with
      *  keeps it (and its project, which [projectEnvironment] wraps) alive for the life of the process. */
-    @Suppress("LongParameterList") // one call site, and no two parameters share a type — a swapped pair cannot compile
     private class Warm(
         val parser: SnippetParser,
         val configuration: CompilerConfiguration,
         val projectEnvironment: VfsBasedProjectEnvironment,
         val sessionContext: FirJvmSessionFactory.Context,
         val libraryList: DependencyListForCliModule,
-        val collector: ScriptDiagnosticsMessageCollector,
         val classpath: List<File>,
     )
 
@@ -176,6 +174,8 @@ internal object PlainEngine {
         // rejects a module file newer than what it was pinned to.
         val pinned = LanguageVersion.fromVersionString(parentApiVersion)
         val widened = assembleCompileClasspath(cpFiles, PlainEngine::class.java.classLoader, pinned)
+        // Only the configuration holds this one, and nothing reads it. A compile's diagnostics are read after
+        // compileLock is released, so each failure collects into a collector of its own — see failed().
         val collector = ScriptDiagnosticsMessageCollector(null)
 
         // create(), not the bare constructor: it is what registers the extension storage the IR extension
@@ -240,7 +240,7 @@ internal object PlainEngine {
             context = sessionContext,
         )
 
-        warm = Warm(parser, configuration, projectEnvironment, sessionContext, libraryList, collector, widened)
+        warm = Warm(parser, configuration, projectEnvironment, sessionContext, libraryList, widened)
         Constants.LOG.info("[mcp-plain] warm: {} classpath entries, all friends", widened.size)
     }
 
@@ -260,7 +260,6 @@ internal object PlainEngine {
         compileLock.withLock {
             checkpoint(abandoned)
             val w = warm ?: error("plain engine not warmed")
-            w.collector.clear()   // diagnostics from an earlier snippet must not leak into this one
             val renderInternalNames = w.configuration.renderDiagnosticInternalName
 
             val moduleData = FirSourceModuleData(
@@ -293,16 +292,12 @@ internal object PlainEngine {
             checkpoint(abandoned)
             session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Common)
             session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Platform)
-            if (reporter.hasErrors) {
-                reporter.reportToMessageCollector(w.collector, renderInternalNames)
-                return Compiled.Failed(w.collector.diagnostics)
-            }
+            if (reporter.hasErrors) return failed(reporter, renderInternalNames)
 
             checkpoint(abandoned)
             val frontend = AllModulesFrontendOutput(listOf(SingleModuleFrontendOutput(session, scopeSession, fir)))
             val emitted = emitBytecode(w, TargetId(name, "java-production"), frontend, reporter, yieldTypes(fir, session))
-            reporter.reportToMessageCollector(w.collector, renderInternalNames)
-            if (reporter.hasErrors) return Compiled.Failed(w.collector.diagnostics)
+            if (reporter.hasErrors) return failed(reporter, renderInternalNames)
 
             val raw = LinkedHashMap<String, ByteArray>()
             for (f in emitted.state.factory.asList()) raw[f.relativePath] = f.asByteArray()
@@ -319,6 +314,15 @@ internal object PlainEngine {
      *  [abandoned] already answered the caller. */
     private fun checkpoint(abandoned: BooleanSupplier) {
         if (abandoned.asBoolean) throw CancellationException("compile abandoned: its eval already ended")
+    }
+
+    /** A failure's diagnostics, in a collector of its own. The lane renders them only after [compileLock] is
+     *  released, by which time the next compile may be running — a list it could reach would be cleared or
+     *  rewritten before, or while, it is read. */
+    private fun failed(reporter: BaseDiagnosticsCollector, renderInternalNames: Boolean): Compiled.Failed {
+        val messages = ScriptDiagnosticsMessageCollector(null)
+        reporter.reportToMessageCollector(messages, renderInternalNames)
+        return Compiled.Failed(messages.diagnostics)
     }
 
     /** What `buildFirViaLightTree` does for one file, with [SnippetParser]'s tree in place of the script-mode one

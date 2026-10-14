@@ -9,8 +9,8 @@ plugins {
     id("org.jlleitschuh.gradle.ktlint")
 }
 
-// Dependency-update reporter. Usage: ./gradlew dependencyUpdates --no-parallel --no-configuration-cache — it
-// resolves other projects' configurations at execution time with no ordering edge, and reaches Task.project.
+// Dependency-update reporter. Usage: ./gradlew dependencyUpdates — no flags. Under the configuration cache it resolves
+// while the entry is stored, which is why gradle.properties stores in parallel.
 tasks.named<DependencyUpdatesTask>("dependencyUpdates").configure {
     // Built-in since 0.64.0, marker-based (alpha/beta/rc/snapshot...): drops a pre-release candidate only while the
     // CURRENT version is a release, so a -SNAPSHOT pin like loom's still surfaces its updates; also defaults
@@ -56,7 +56,7 @@ plugins.withId("java") {
         // MUST pin: Gradle's default Checkstyle predates checkstyle.xml, which is from checkstyle master
         // (SWITCH_RULE / LITERAL_WHEN tokens, TextBlockGoogleStyleFormatting) — an older engine fails with
         // "Unable to create Root Module". 14.0.0 was the first matching release.
-        toolVersion = "14.1.0"
+        toolVersion = "14.3.0"
         configFile = layout.settingsDirectory.file("checkstyle.xml").asFile
         // google_checks reports every violation at severity=warning and Gradle only fails on errors, so
         // without this the linter is advisory and nothing it finds ever blocks a build.

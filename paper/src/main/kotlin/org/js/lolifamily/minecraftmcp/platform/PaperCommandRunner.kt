@@ -7,7 +7,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import org.js.lolifamily.minecraftmcp.MinecraftMcp
 import org.js.lolifamily.minecraftmcp.exec.Capture
 import org.js.lolifamily.minecraftmcp.mcp.CommandRunner
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 
 /**
@@ -45,11 +45,14 @@ internal object PaperCommandRunner {
         val dispatch = Runnable {
             for (i in cmds.indices) {
                 val fb = sinks[i]
-                // createCommandSender is the only feedback-capturing sender VanillaCommandWrapper#getListener
-                // accepts (as FeedbackForwardingSender) — a hand-rolled CommandSender throws there, so vanilla
-                // commands would not run at all. Its permissions are the console's, i.e. level 4.
-                val sender = Bukkit.createCommandSender { c: Component -> fb.appendLine(plain.serialize(c)) }
+                // The sender is built inside the try as well: a throw from it then costs only its own line, and never
+                // leaves this Runnable — the CraftFuture in [dispatchOnServerThread] keeps only an Exception for get()
+                // to rethrow, so an Error that got out would come back from get() as a normal return.
                 try {
+                    // createCommandSender is the only feedback-capturing sender VanillaCommandWrapper#getListener
+                    // accepts (as FeedbackForwardingSender) — a hand-rolled CommandSender throws there, so vanilla
+                    // commands would not run at all. Its permissions are the console's, i.e. level 4.
+                    val sender = Bukkit.createCommandSender { c: Component -> fb.appendLine(plain.serialize(c)) }
                     // dispatchCommand takes the label bare: a leading '/' would be parsed as part of it and
                     // match nothing. The mod path's performPrefixedCommand tolerated either.
                     Bukkit.dispatchCommand(sender, cmds[i].removePrefix("/"))
@@ -90,28 +93,27 @@ internal object PaperCommandRunner {
      *         verbatim, which is how its "never throws" contract survives the split.
      */
     private fun dispatchOnServerThread(dispatch: Runnable): String? {
-        val f = CompletableFuture<Unit>()
-        try {
-            Bukkit.getScheduler().runTask(
-                plugin,
-                Runnable {
-                    try {
-                        dispatch.run()
-                        f.complete(Unit)
-                    } catch (t: Throwable) {
-                        f.completeExceptionally(t)
-                    }
-                },
-            )
+        // callSyncMethod, not runTask and a future of our own: `disablePlugin` always runs `cancelTasks(plugin)` after
+        // onDisable, which drops a queued task unrun and tells no one — a future only the task completes would wait
+        // forever, and on a plain unload the endpoint outlives us (MinecraftMcp#onDisable). A CraftFuture is the one
+        // task whose cancel wakes its waiter, so the drop reaches get() below as a CancellationException.
+        val f = try {
+            Bukkit.getScheduler().callSyncMethod(plugin) { dispatch.run() }
         } catch (t: Throwable) {
             return "$NOTE failed to schedule on the server thread: $t"
         }
-        // Untimed, as on the mod path. A frozen or stepped tick is a first-class scenario here, so any
-        // deadline would kill commands that were going to run; the only way the task is dropped instead is a
-        // disabled (`CraftScheduler#cancelTasks`), which on a stop means the JVM is on its way out anyway.
+        // Untimed, as on the mod path: a frozen or stepped tick is a first-class scenario here, so any deadline would
+        // kill commands that were going to run. Unlike the mod path's queue this one does drop tasks, and then the
+        // cancel is what ends the wait — also for a task queued between halt() and stopServer(), which [run]'s gate
+        // still admits after the last heartbeat. The one task cancelTasks misses is one that links in behind its
+        // marker, scheduled by a `CraftScheduler#validate` that still read the plugin as enabled: a plain unload runs
+        // it next tick; a stop has no tick left, so it waits out the JVM's exit (mcp-http threads are daemon).
         try {
             f.get()
             Thread.sleep(CAPTURE_WINDOW_MS)
+        } catch (_: CancellationException) {
+            // Cancelled means never started: a CraftFuture refuses the cancel once it has begun running.
+            return "$NOTE plugin disabled before the command ran — nothing was executed"
         } catch (e: ExecutionException) {
             return "$NOTE failed: ${e.cause ?: e}"
         } catch (_: InterruptedException) {

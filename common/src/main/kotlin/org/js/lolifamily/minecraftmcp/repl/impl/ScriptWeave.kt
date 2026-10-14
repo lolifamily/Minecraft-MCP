@@ -301,7 +301,7 @@ private fun widenAccess(cof: Map<String, ByteArray>): Map<String, ByteArray> {
             bytes
         } else {
             try {
-                widenAccessClass(bytes, declaredHere)
+                widenAccessClass(bytes, declaredHere, supers.keys)
             } catch (t: Throwable) {
                 throw IllegalStateException("access widen failed for $path", t)
             }
@@ -310,7 +310,7 @@ private fun widenAccess(cof: Map<String, ByteArray>): Map<String, ByteArray> {
     return out
 }
 
-private fun widenAccessClass(bytes: ByteArray, declaredHere: (String, String, String) -> Boolean): ByteArray {
+private fun widenAccessClass(bytes: ByteArray, declaredHere: (String, String, String) -> Boolean, own: Set<String>): ByteArray {
     val cr = ClassReader(bytes)
     val cw = frameWriter(cr)
     @Suppress("ktlint:standard:wrapping")
@@ -321,24 +321,25 @@ private fun widenAccessClass(bytes: ByteArray, declaredHere: (String, String, St
         // assignable to ..."). The generic signature is dropped whenever the descriptor changes: it is
         // metadata only, and a stale one would contradict the erased descriptor.
         override fun visitField(access: Int, name: String, desc: String, sig: String?, value: Any?): FieldVisitor {
-            val e = AccessWideningVisitor.erase(desc)
+            val e = AccessWideningVisitor.erase(desc, own)
             return super.visitField(access, name, e, if (e == desc) sig else null, value)
         }
 
         override fun visitMethod(access: Int, name: String, desc: String, sig: String?, exc: Array<String>?): MethodVisitor {
-            val e = AccessWideningVisitor.eraseMethodDesc(desc)
+            val e = AccessWideningVisitor.eraseMethodDesc(desc, own)
             val mv = super.visitMethod(access, name, e, if (e == desc) sig else null, exc)
-            return AccessWideningVisitor(mv, declaredHere, if (name == "<init>") cr.superName else null)
+            return AccessWideningVisitor(mv, declaredHere, own, if (name == "<init>") cr.superName else null)
         }
     }, ClassReader.SKIP_FRAMES)
     return cw.toByteArray()
 }
 
-/** [superInit] is the direct superclass when the visited method is a constructor, null otherwise — see
- *  [bridgeSpecial]. */
+/** [own] is the module's classes — see [erase]. [superInit] is the direct superclass when the visited method is a
+ *  constructor, null otherwise — see [bridgeSpecial]. */
 internal class AccessWideningVisitor(
     mv: MethodVisitor,
     private val declaredHere: (String, String, String) -> Boolean,
+    private val own: Set<String>,
     private val superInit: String?,
 ) : MethodVisitor(Opcodes.ASM9, mv) {
     override fun visitFieldInsn(opcode: Int, owner: String, name: String, descriptor: String) {
@@ -347,14 +348,14 @@ internal class AccessWideningVisitor(
         // bridge needed. Every other declaration keeps its real descriptor; we cannot rewrite THEIRS to match.
         val ours = declaredHere(owner, name, descriptor)
         if (ours || !shouldWiden(owner)) {
-            super.visitFieldInsn(opcode, owner, name, if (ours) erase(descriptor) else descriptor)
+            super.visitFieldInsn(opcode, owner, name, if (ours) erase(descriptor, own) else descriptor)
             return
         }
         // Both the OWNER and the FIELD TYPE go into the call-site descriptor, and the JVM access-checks
         // every type in it while resolving the call site — before the bootstrap can run. Erase the ones
         // a snippet cannot name; AccessBridge recovers the real types reflectively.
-        val recv = erase("L$owner;")
-        val ft = erase(descriptor)
+        val recv = erase("L$owner;", own)
+        val ft = erase(descriptor, own)
         when (opcode) {
             Opcodes.GETFIELD -> {
                 val bsm = Handle(Opcodes.H_INVOKESTATIC, BRIDGE, "fieldGet", BSM2, false)
@@ -383,7 +384,7 @@ internal class AccessWideningVisitor(
         if (ours || !bridgeable(opcode, owner, name)) {
             super.visitMethodInsn(
                 opcode, owner, name,
-                if (ours) eraseMethodDesc(descriptor) else descriptor, isInterface,
+                if (ours) eraseMethodDesc(descriptor, own) else descriptor, isInterface,
             )
             return
         }
@@ -391,13 +392,13 @@ internal class AccessWideningVisitor(
             // The UNERASED `descriptor` still rides along as a bootstrap String argument: resolving it
             // inside AccessBridge only LOADS classes, and loading is not access-checked.
             Opcodes.INVOKEVIRTUAL, Opcodes.INVOKEINTERFACE -> {
-                val indyDesc = "(" + erase("L$owner;") + eraseMethodDesc(descriptor).substring(1)
+                val indyDesc = "(" + erase("L$owner;", own) + eraseMethodDesc(descriptor, own).substring(1)
                 val bsm = Handle(Opcodes.H_INVOKESTATIC, BRIDGE, "virtualCall", BSM3, false)
                 super.visitInvokeDynamicInsn("call", indyDesc, bsm, owner, name, descriptor)
             }
             Opcodes.INVOKESTATIC -> {
                 val bsm = Handle(Opcodes.H_INVOKESTATIC, BRIDGE, "staticCall", BSM3, false)
-                super.visitInvokeDynamicInsn("call", eraseMethodDesc(descriptor), bsm, owner, name, descriptor)
+                super.visitInvokeDynamicInsn("call", eraseMethodDesc(descriptor, own), bsm, owner, name, descriptor)
             }
             else -> super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
         }
@@ -426,16 +427,16 @@ internal class AccessWideningVisitor(
     private fun bridgeSpecial(owner: String, name: String, descriptor: String, isInterface: Boolean): Boolean {
         if (isInterface || !shouldWiden(owner)) return false
         if (name != "<init>") {
-            val indyDesc = "(" + erase("L$owner;") + eraseMethodDesc(descriptor).substring(1)
+            val indyDesc = "(" + erase("L$owner;", own) + eraseMethodDesc(descriptor, own).substring(1)
             val bsm = Handle(Opcodes.H_INVOKESTATIC, BRIDGE, "superCall", BSM3, false)
             super.visitInvokeDynamicInsn("call", indyDesc, bsm, owner, name, descriptor)
             return true
         }
         if (owner == superInit) return false
-        if (eraseMethodDesc(descriptor) == descriptor && !closedInit(owner, descriptor)) return false
+        if (eraseMethodDesc(descriptor, own) == descriptor && !closedInit(owner, descriptor)) return false
         // The constructor's descriptor with the instance as its result: `(...)V` → `(...)Lowner;`.
         val bsm = Handle(Opcodes.H_INVOKESTATIC, BRIDGE, "construct", BSM2, false)
-        super.visitInvokeDynamicInsn("new", eraseMethodDesc(descriptor.dropLast(1) + "L$owner;"), bsm, owner, descriptor)
+        super.visitInvokeDynamicInsn("new", eraseMethodDesc(descriptor.dropLast(1) + "L$owner;", own), bsm, owner, descriptor)
         super.visitInsn(Opcodes.DUP_X2)   // [new, new, obj] → [obj, new, new, obj]
         super.visitInsn(Opcodes.POP)
         super.visitInsn(Opcodes.POP)
@@ -462,7 +463,7 @@ internal class AccessWideningVisitor(
      */
     override fun visitTypeInsn(opcode: Int, type: String) {
         val desc = if (type.startsWith("[")) type else "L$type;"
-        val erased = erase(desc)
+        val erased = erase(desc, own)
         when {
             erased == desc -> super.visitTypeInsn(opcode, type)
             opcode == Opcodes.CHECKCAST -> typeIndy("checkCast", "(Ljava/lang/Object;)$erased", type)
@@ -474,7 +475,8 @@ internal class AccessWideningVisitor(
 
     /** A class literal, `::class`, of a class a snippet cannot name, as a dynamic constant [AccessBridge.classConstant]
      *  resolves by name, where loading is not access-checked: still a constant, now one the snippet can load. */
-    override fun visitLdcInsn(value: Any?) = super.visitLdcInsn(if (value is Type && closedClass(value)) classConstant(value) else value)
+    override fun visitLdcInsn(value: Any?) =
+        super.visitLdcInsn(if (value is Type && closedClass(value, own)) classConstant(value) else value)
 
     /** A type instruction on [type] — an internal name, or an array descriptor — as an indy through [bootstrap]. */
     private fun typeIndy(bootstrap: String, desc: String, type: String) =
@@ -499,18 +501,19 @@ internal class AccessWideningVisitor(
         // Array(...) stays in argument position rather than going through a local: an array constructor in a
         // vararg slot is the shape the compiler copy-elides, so the spread costs nothing.
         super.visitInvokeDynamicInsn(
-            name, eraseMethodDesc(descriptor), bsm,
+            name, eraseMethodDesc(descriptor, own), bsm,
             *Array(bsmArgs.size) { i ->
                 when (val a = bsmArgs[i]) {
                     is Handle ->
                         if (!declaredHere(a.owner, a.name, a.desc)) {
                             a
                         } else {
-                            Handle(a.tag, a.owner, a.name, eraseHandleDesc(a.tag, a.desc), a.isInterface)
+                            Handle(a.tag, a.owner, a.name, eraseHandleDesc(a.tag, a.desc, own), a.isInterface)
                         }
                     // The owner + index pin this to a MethodType, so `a.sort` adds nothing. Every other
                     // bootstrap's arguments are somebody else's too, and pass through for the same reason.
-                    is Type -> if (bsm.owner == LMF && i == INSTANTIATED_TYPE) Type.getMethodType(eraseMethodDesc(a.descriptor)) else a
+                    is Type ->
+                        if (bsm.owner == LMF && i == INSTANTIATED_TYPE) Type.getMethodType(eraseMethodDesc(a.descriptor, own)) else a
                     else -> a
                 }
             },
@@ -529,7 +532,8 @@ internal class AccessWideningVisitor(
             "Ljava/lang/String;)Ljava/lang/Class;"
 
         /** Whether [type], an `ldc` constant, is a class a snippet cannot name; a method type never is. */
-        private fun closedClass(type: Type): Boolean = type.sort != Type.METHOD && erase(type.descriptor) != type.descriptor
+        private fun closedClass(type: Type, own: Set<String>): Boolean =
+            type.sort != Type.METHOD && erase(type.descriptor, own) != type.descriptor
 
         /** [type] as a dynamic constant resolved through [AccessBridge.classConstant]. */
         private fun classConstant(type: Type): ConstantDynamic {
@@ -609,26 +613,31 @@ internal class AccessWideningVisitor(
          * covariance and it is still an array, so `arraylength`/`aaload` keep verifying — collapsing to a
          * bare `Object` would not. Primitives and accessible types pass through untouched, so the common
          * path keeps its precise types — and with them the JIT's ability to inline the call site.
+         *
+         * A class in [own] passes through unasked: its siblings can always name it, and [publicity] would keep the
+         * game loader's answer for good, under a name no later eval mints.
          */
-        fun erase(desc: String): String {
+        fun erase(desc: String, own: Set<String>): String {
             var i = 0
             while (i < desc.length && desc[i] == '[') i++
             if (i >= desc.length || desc[i] != 'L') return desc      // primitive, or a bare array of one
             val internal = desc.substring(i + 1, desc.length - 1)
+            if (internal in own) return desc
             return if (shouldWiden(internal) && inaccessible(internal)) desc.substring(0, i) + "Ljava/lang/Object;" else desc
         }
 
         /** [erase] applied to every parameter and to the return type of METHOD descriptor. */
-        fun eraseMethodDesc(desc: String): String {
+        fun eraseMethodDesc(desc: String, own: Set<String>): String {
             val sb = StringBuilder("(")
-            for (a in Type.getArgumentTypes(desc)) sb.append(erase(a.descriptor))
+            for (a in Type.getArgumentTypes(desc)) sb.append(erase(a.descriptor, own))
             sb.append(')')
             val ret = Type.getReturnType(desc)
-            sb.append(if (ret.sort == Type.VOID) "V" else erase(ret.descriptor))
+            sb.append(if (ret.sort == Type.VOID) "V" else erase(ret.descriptor, own))
             return sb.toString()
         }
 
         /** A field handle's desc is a FIELD descriptor, which [eraseMethodDesc] would read off the end of. Unreachable today. */
-        fun eraseHandleDesc(tag: Int, desc: String): String = if (tag <= Opcodes.H_PUTSTATIC) erase(desc) else eraseMethodDesc(desc)
+        fun eraseHandleDesc(tag: Int, desc: String, own: Set<String>): String =
+            if (tag <= Opcodes.H_PUTSTATIC) erase(desc, own) else eraseMethodDesc(desc, own)
     }
 }

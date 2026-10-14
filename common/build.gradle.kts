@@ -4,7 +4,7 @@ import javax.inject.Inject
 
 // Unimined 1.4.1 bundles ASM 9.7.1, which throws "Unsupported class file major version 69" when it merges the
 // Minecraft 26.1+ jar (Java 25). ASM is an unshaded transitive of Unimined, so apply Unimined via buildscript{}
-// here and FORCE ASM 9.10.1 on that same classpath — a plugins{}-DSL application can't override a plugin's own
+// here and FORCE ASM 9.11 on that same classpath — a plugins{}-DSL application can't override a plugin's own
 // transitive.
 buildscript {
     repositories {
@@ -20,16 +20,16 @@ buildscript {
         // behaves identically on the jars we are matching. Here rather than on the buildSrc classpath: that one is
         // shared by every subproject and documents its own conflict hazards.
         classpath("com.gradleup.shadow:shadow-gradle-plugin:9.3.2")
-        classpath("org.ow2.asm:asm:9.10.1")
-        classpath("org.ow2.asm:asm-tree:9.10.1")
-        classpath("org.ow2.asm:asm-commons:9.10.1")
-        classpath("org.ow2.asm:asm-analysis:9.10.1")
-        classpath("org.ow2.asm:asm-util:9.10.1")
+        classpath("org.ow2.asm:asm:9.11")
+        classpath("org.ow2.asm:asm-tree:9.11")
+        classpath("org.ow2.asm:asm-commons:9.11")
+        classpath("org.ow2.asm:asm-analysis:9.11")
+        classpath("org.ow2.asm:asm-util:9.11")
     }
     configurations.named("classpath") {
         resolutionStrategy.force(
-            "org.ow2.asm:asm:9.10.1", "org.ow2.asm:asm-tree:9.10.1",
-            "org.ow2.asm:asm-commons:9.10.1", "org.ow2.asm:asm-analysis:9.10.1", "org.ow2.asm:asm-util:9.10.1",
+            "org.ow2.asm:asm:9.11", "org.ow2.asm:asm-tree:9.11",
+            "org.ow2.asm:asm-commons:9.11", "org.ow2.asm:asm-analysis:9.11", "org.ow2.asm:asm-util:9.11",
         )
     }
 }
@@ -78,7 +78,7 @@ configure<UniminedExtension> {
 
 dependencies {
     compileOnly("org.spongepowered:mixin:0.8.7")
-    testImplementation("org.jetbrains.kotlin:kotlin-test:2.4.20")
+    testImplementation("org.jetbrains.kotlin:kotlin-test:2.4.21")
 }
 
 // The libraries common's signatures name that publish an API reference, so Dokka links their types instead of
@@ -159,7 +159,7 @@ dependencies {
         "analysis-api-standalone-for-ide",
         "low-level-api-fir-for-ide",
         "symbol-light-classes-for-ide",
-    ).forEach { "analysisApiRaw"("org.jetbrains.kotlin:$it:2.4.20") { isTransitive = false } }
+    ).forEach { "analysisApiRaw"("org.jetbrains.kotlin:$it:2.4.21") { isTransitive = false } }
     // Fills the Kotlin-authored platform facades intellij-core omits; ordered after the jars above. `util` alone
     // is not enough — ArrayUtil, CollectionFactory, FileUtilRt and friends live in its siblings, and without them
     // those calls link against intellij-core's thinner namesakes and throw NoSuchMethodError on first use.
@@ -170,7 +170,7 @@ dependencies {
     "analysisApiRaw"("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil:8.5.18-jb1") { isTransitive = false }
     // Standalone reads library binaries through the decompiler, which neither embeddable nor the jars above carry.
     // Its only published home also repeats most of embeddable, so relocateAnalysisApi takes just the decompiler.
-    "analysisApiDecompiler"("org.jetbrains.kotlin:kotlin-compiler-common-for-ide:2.4.20") { isTransitive = false }
+    "analysisApiDecompiler"("org.jetbrains.kotlin:kotlin-compiler-common-for-ide:2.4.21") { isTransitive = false }
 }
 
 /** zipTree for lazily resolved inputs: the script's own would capture the script, which the configuration cache rejects. */

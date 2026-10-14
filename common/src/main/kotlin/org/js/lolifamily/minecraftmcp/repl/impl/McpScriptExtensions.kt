@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.fir.builder.FirScriptConfiguratorExtension
 import org.jetbrains.kotlin.fir.builder.asReceiverParameter
 import org.jetbrains.kotlin.fir.declarations.FirAnonymousInitializer
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
+import org.jetbrains.kotlin.fir.declarations.FirImport
 import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirScript
 import org.jetbrains.kotlin.fir.declarations.builder.FirFileBuilder
@@ -29,6 +30,7 @@ import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnonymousFunctionExpression
 import org.jetbrains.kotlin.fir.expressions.builder.buildFunctionCall
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirScriptResolutionConfigurationExtension
 import org.jetbrains.kotlin.fir.moduleData
 import org.jetbrains.kotlin.fir.references.builder.buildSimpleNamedReference
 import org.jetbrains.kotlin.fir.symbols.impl.FirAnonymousFunctionSymbol
@@ -54,10 +56,12 @@ import org.jetbrains.kotlin.util.OperatorNameConventions
  * statement into the next and a `var` is a local — the two things a smart cast needs, and neither of which a
  * script's class-body top level gives it.
  *
- * Imports are added at the FIR level, never by prepending text: a source rewrite would shift every
- * diagnostic's line number off what the user typed.
+ * The reshaping is for a [lowered] script, one that goes on through fir2ir to the backend. Analysis leaves the body
+ * the initializer it parses to: LL FIR rebuilds every body it resolves from PSI, which holds no lambda, and rebuilds
+ * a result property's value only out of an initializer that is a single expression. An initializer is a data-flow
+ * root as well; it is fir2ir that needs the lambda.
  */
-internal class McpScriptConfigurator(session: FirSession) : FirScriptConfiguratorExtension(session) {
+internal class McpScriptConfigurator(session: FirSession, private val lowered: Boolean) : FirScriptConfiguratorExtension(session) {
 
     override fun accepts(sourceFile: KtSourceFile?, scriptSource: KtSourceElement): Boolean = sourceFile?.name?.endsWith(SCRIPT_EXT) == true
 
@@ -86,6 +90,7 @@ internal class McpScriptConfigurator(session: FirSession) : FirScriptConfigurato
         // member visibility to adjust either.
         val snippet = declarations.singleOrNull() as? FirAnonymousInitializer
             ?: error("the snippet did not arrive as SnippetParser's single script initializer")
+        if (!lowered) return
         // Imports alone: nothing to run, and nothing to report.
         val snippetBody = snippet.body?.takeIf { it.statements.isNotEmpty() } ?: return
         val snippetSource = checkNotNull(snippet.source) { "the snippet's script initializer has no source" }
@@ -160,14 +165,23 @@ internal class McpScriptConfigurator(session: FirSession) : FirScriptConfigurato
         isVar = false
     }
 
-    override fun FirScriptBuilder.configureContainingFile(fileBuilder: FirFileBuilder) {
-        for (fq in DEFAULT_IMPORTS) {
-            fileBuilder.imports.add(
-                buildImport {
-                    importedFqName = FqName(fq)
-                    isAllUnder = false
-                },
-            )
+    override fun FirScriptBuilder.configureContainingFile(fileBuilder: FirFileBuilder) = Unit
+}
+
+/**
+ * Puts [DEFAULT_IMPORTS] in a scope below the snippet's own imports, so an explicit import of the same name shadows
+ * them instead of conflicting. Imports are added at the FIR level, never by prepending text: a source rewrite would
+ * shift every diagnostic's line number off what the user typed.
+ */
+internal class McpScriptResolutionConfigurator(session: FirSession) : FirScriptResolutionConfigurationExtension(session) {
+    override fun getScriptDefaultImports(script: FirScript): List<FirImport> {
+        val implicit = script.source.fakeElement(KtFakeSourceElementKind.ImplicitImport)
+        return DEFAULT_IMPORTS.map { fq ->
+            buildImport {
+                source = implicit
+                importedFqName = FqName(fq)
+                isAllUnder = false
+            }
         }
     }
 }
@@ -177,9 +191,11 @@ internal class McpFir2IrScriptConfigurator(session: FirSession) : Fir2IrScriptCo
     override fun IrScript.configure(script: FirScript, getIrScriptByFirSymbol: (FirScriptSymbol) -> IrScriptSymbol?) = Unit
 }
 
-internal class McpScriptRegistrar : FirExtensionRegistrar() {
+/** [lowered]: whether the script goes on through fir2ir to the backend — false for the analysis session. */
+internal class McpScriptRegistrar(private val lowered: Boolean = true) : FirExtensionRegistrar() {
     override fun ExtensionRegistrarContext.configurePlugin() {
-        +::McpScriptConfigurator
+        +FirScriptConfiguratorExtension.Factory { McpScriptConfigurator(it, lowered) }
+        +::McpScriptResolutionConfigurator
         +::McpFir2IrScriptConfigurator
     }
 }

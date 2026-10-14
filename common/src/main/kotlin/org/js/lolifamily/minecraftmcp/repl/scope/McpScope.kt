@@ -10,11 +10,12 @@ import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.intrinsics.createCoroutineUnintercepted
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.reflect.typeOf
 
 /**
  * Receiver of a cross-tick `iterator { ... }` snippet — scope and iterator in one object, as the stdlib's
- * `SequenceBuilderIterator` is. Replaces the stdlib builder for two reasons:
+ * `SequenceBuilderIterator` is. Replaces the stdlib builder for three reasons:
  *
  * - **[yield] renders what it is handed.** The lane drives the iterator to exhaustion and discards every element,
  *   so under the stdlib builder `iterator { ...; yield(answer) }` reported `"(no output)"` — the one snippet shape
@@ -26,6 +27,9 @@ import kotlin.reflect.typeOf
  *   so a step always resumes on the thread that called [hasNext]. Without it a snippet can
  *   `kotlinx.coroutines.delay(..)` — on the game loader here — and wake on a foreign thread while the lane still
  *   believes it owns the tick. The annotation is public, so we keep that guard without extending `SequenceScope`.
+ * - **A suspended body can be ended.** The stdlib only ever resumes its body with success, so one left at a `yield`
+ *   never runs its `finally` blocks — and an eval that ends early leaves its body exactly there. [unwind] resumes it
+ *   with a throw instead, and the body releases what it holds on its way out.
  *
  * No `yieldAll`: its only remaining meaning would be "yield in bulk, silently", which is the opposite of the point.
  * `for (v in xs) yield(v)` is one line and reports each element.
@@ -65,12 +69,16 @@ class McpScope<T> internal constructor(
 
     private var step = Step.NeedsValue
     private var pending: T? = null
-    private var cont: Continuation<Unit>? = null
+
+    /** The body while it is suspended — before its first line, or at a [yield]. Null while it runs, and once it has
+     *  ended. Resuming it runs the body on to its next yield: [hasNext] takes it out first, and [yieldRaw] puts it
+     *  back as the body suspends again. */
+    private var suspendedBody: Continuation<Unit>? = null
 
     /** Split from the constructor because `createCoroutineUnintercepted` needs the receiver instance — the same
      *  two-step the stdlib builder does. */
     internal fun begin(block: suspend McpScope<T>.() -> Unit) {
-        cont = block.createCoroutineUnintercepted(receiver = this, completion = this)
+        suspendedBody = block.createCoroutineUnintercepted(receiver = this, completion = this)
     }
 
     override fun hasNext(): Boolean {
@@ -84,12 +92,11 @@ class McpScope<T> internal constructor(
                 )
                 Step.NeedsValue -> {
                     step = Step.Resuming
-                    // Taken and cleared before the resume: the body parks its NEXT continuation here on the way to
-                    // the following yield, and if it finishes instead, the one just spent must not stay pinned to a
-                    // frame nobody will resume.
-                    val c = checkNotNull(cont) { "NeedsValue with no continuation — begin() never ran" }
-                    cont = null
-                    c.resume(Unit)
+                    // Taken out before the resume: a body that reaches its next yield puts itself back, and one that
+                    // finishes must not stay pinned here as a frame nobody will resume.
+                    val body = checkNotNull(suspendedBody) { "NeedsValue with no suspended body — begin() never ran" }
+                    suspendedBody = null
+                    body.resume(Unit)
                 }
             }
         }
@@ -106,13 +113,38 @@ class McpScope<T> internal constructor(
         return value
     }
 
+    /** Not yet started, or stopped at a [yield]: the body still has its `finally` blocks ahead of it. */
+    internal val suspended: Boolean get() = suspendedBody != null
+
+    /**
+     * End a suspended body: throw out of the `yield` it stopped at, so its `finally` blocks and `use {}` closes run.
+     * The body runs on the calling thread, as under [hasNext], so call this where a step would run. One not yet
+     * started throws before its first line — right, since it opened nothing.
+     *
+     * An [Error], so `catch (e: Exception)` can't swallow it; told apart by identity, since only this frame has to
+     * recognize it coming back. One shot: a body that catches it and yields again stays abandoned. Any other
+     * throwable coming back — a failing `close()`, the guard cutting a long cleanup — is the caller's to report.
+     */
+    internal fun unwind() {
+        val body = suspendedBody ?: return
+        suspendedBody = null
+        pending = null   // yielded but never taken: nobody will take it now
+        step = Step.Resuming
+        val signal = Error("eval ended early — unwinding its finally blocks")
+        try {
+            body.resumeWithException(signal)
+        } catch (e: Throwable) {
+            if (e !== signal) throw e
+        }
+    }
+
     /** The suspension itself — everything [yield] does apart from rendering. `@PublishedApi` for the inline call. */
     @PublishedApi
     internal suspend fun yieldRaw(value: T) {
         pending = value
         step = Step.HasValue
-        return suspendCoroutineUninterceptedOrReturn { c ->
-            cont = c
+        return suspendCoroutineUninterceptedOrReturn { body ->
+            suspendedBody = body
             COROUTINE_SUSPENDED
         }
     }

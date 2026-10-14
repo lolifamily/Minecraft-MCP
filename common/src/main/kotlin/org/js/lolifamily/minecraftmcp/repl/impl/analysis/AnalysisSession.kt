@@ -1,7 +1,11 @@
 package org.js.lolifamily.minecraftmcp.repl.impl.analysis
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
+import org.jetbrains.kotlin.analysis.api.KaIdeApi
 import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
+import org.jetbrains.kotlin.analysis.api.diagnostics.KaDiagnosticWithPsi
 import org.jetbrains.kotlin.analysis.api.platform.modification.KotlinModuleStateModificationKind
 import org.jetbrains.kotlin.analysis.api.platform.modification.publishModuleStateModificationEvent
 import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KaDanglingFileModuleImpl
@@ -32,21 +36,32 @@ import org.jetbrains.kotlin.com.intellij.pom.PomModel
 import org.jetbrains.kotlin.com.intellij.pom.PomModelAspect
 import org.jetbrains.kotlin.com.intellij.pom.PomTransaction
 import org.jetbrains.kotlin.com.intellij.pom.tree.TreeAspect
+import org.jetbrains.kotlin.com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.com.intellij.psi.impl.source.tree.CompositeElement
+import org.jetbrains.kotlin.com.intellij.psi.impl.source.tree.TreeElement
 import org.jetbrains.kotlin.com.intellij.psi.search.GlobalSearchScope
 import org.jetbrains.kotlin.com.intellij.psi.util.PsiTreeUtil
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCodeFragment
 import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPsiFactory
+import org.jetbrains.kotlin.psi.KtScriptInitializer
+import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.repl.MaskingClassLoader
 import org.js.lolifamily.minecraftmcp.repl.impl.McpScriptRegistrar
 import org.js.lolifamily.minecraftmcp.repl.impl.ReplHost
 import org.js.lolifamily.minecraftmcp.repl.impl.SCRIPT_EXT
+import org.js.lolifamily.minecraftmcp.repl.impl.SnippetParser
 import org.js.lolifamily.minecraftmcp.repl.impl.assembleCompileClasspath
 import java.io.File
 import java.nio.file.Path
@@ -71,6 +86,9 @@ object AnalysisSession {
         AnalysisSession::class.java.classLoader as? MaskingClassLoader
     }
 
+    /** Kept for the process, as the compiler keeps its own: the constructor is where the parser's members are looked up. */
+    private val parser: SnippetParser by lazy { SnippetParser() }
+
     /** Handed out together: a [KtFile]'s context module must belong to the session that will analyze it, so
      *  neither half is meaningful without the other. */
     class Built(val session: StandaloneAnalysisAPISession, val context: KaSourceModule)
@@ -90,9 +108,9 @@ object AnalysisSession {
     val context: KaSourceModule get() = current.context
 
     /**
-     * An in-memory snippet. Named [SCRIPT_EXT] for the same reason an eval's source is: any extension but `.kt`
-     * is the whole of what puts the parser into script mode, which is what lets top-level statements sit beside
-     * declarations.
+     * An in-memory snippet, holding the same function-body parse an eval's source gets (see [rewrite]). Named
+     * [SCRIPT_EXT] for the same reason an eval's source is: it is the extension the script configurator that
+     * [McpScriptRegistrar] installs accepts.
      *
      * Its module is built here and pinned to the file rather than left to the platform, which would mint a fresh
      * one on *every* `analyze` — and each one takes a smart pointer on the file that nothing ever hands back.
@@ -104,9 +122,28 @@ object AnalysisSession {
      */
     @OptIn(KaExperimentalApi::class)
     private fun newFile(code: String): KtFile {
-        val file = KtPsiFactory(current.session.project).createFile("mcp_analysis$SCRIPT_EXT", code)
+        val file = KtPsiFactory(current.session.project).createFile("mcp_analysis$SCRIPT_EXT", "")
         file.explicitModule = EditorFileModule(file, current.context, KaDanglingFileResolutionMode.PREFER_SELF)
+        rewrite(file, code)
         return file
+    }
+
+    /**
+     * Swaps [file]'s whole tree for [SnippetParser.parsePsi]'s parse of [text]. The file object survives, so its
+     * module — and with it the analysis cache key — stays the one it already had. The modification stamp moves,
+     * which is what tells the session on that key to be rebuilt instead of reused stale.
+     *
+     * The parse is moved into a throwaway file first: the swap asks the tree it takes children from for its PSI,
+     * and the parser's own root has none. The throwaway is never analyzed, so it never becomes a module of its own.
+     */
+    private fun rewrite(file: KtFile, text: String) {
+        val holder = KtPsiFactory(file.project).createFile(file.name, "").node as CompositeElement
+        holder.rawRemoveAllChildren()
+        // Takes the first child and every sibling after it.
+        parser.parsePsi(text).firstChildNode?.let { holder.rawAddChildren(it as TreeElement) }
+        ApplicationManager.getApplication().runWriteAction {
+            file.node.replaceAllChildrenToChildrenOf(holder)
+        }
     }
 
     /** A fresh editing context over [code]. Hold one per caret, and [close][Editor.close] it when that caret
@@ -135,27 +172,13 @@ object AnalysisSession {
          */
         fun cursor(code: String, offset: Int): Cursor {
             require(offset in 0..code.length) { "offset $offset outside 0..${code.length}" }
-            rewrite(code.substring(0, offset) + PLACEHOLDER + code.substring(offset))
+            rewrite(file, code.substring(0, offset) + PLACEHOLDER + code.substring(offset))
             val leaf = file.findElementAt(offset)
             val element = leaf?.let { PsiTreeUtil.getParentOfType(it, KtElement::class.java, false) } ?: file
             // Where the identifier begins is the lexer's answer, so cut the leaf's own text at the caret rather
             // than deciding here which characters an identifier may contain.
             val prefix = leaf?.run { text.substring(0, offset - textRange.startOffset) }.orEmpty()
             return Cursor(file, element, prefix)
-        }
-
-        /**
-         * Swaps the file's whole tree for one parsed from [text]. The file object survives, so its module — and
-         * with it the analysis cache key — stays the one this editor already had. The modification stamp moves,
-         * which is what tells the session on that key to be rebuilt instead of reused stale.
-         *
-         * The parsed file is a throwaway. It is never analyzed, so it never becomes a module of its own.
-         */
-        private fun rewrite(text: String) {
-            val parsed = KtPsiFactory(file.project).createFile(file.name, text)
-            ApplicationManager.getApplication().runWriteAction {
-                file.node.replaceAllChildrenToChildrenOf(parsed.node)
-            }
         }
 
         /**
@@ -295,9 +318,10 @@ object AnalysisSession {
     }
 
     /**
-     * Teach the session the same script shape the compiler uses, so a snippet's implicit `ScriptScope` receiver
-     * and its bare `Patches` / `Probe` imports resolve here too. [McpScriptRegistrar] is reused as-is: the
-     * relocated Analysis API and the embedded compiler share one `FirExtensionRegistrar` class.
+     * Teach the session the snippet's script shape, so its implicit `ScriptScope` receiver and its bare `Patches` /
+     * `Probe` imports resolve here too. The compiler's own [McpScriptRegistrar] — the relocated Analysis API and the
+     * embedded compiler share one `FirExtensionRegistrar` class — but not lowered: the body stays the initializer
+     * it parses to, since LL FIR rebuilds every body from PSI (see `McpScriptConfigurator`).
      *
      * LLFirSessionFactory reads this extension point with no null guard, so the point has to exist before the
      * first session is configured — standalone does not register this one itself. Scoped to [owner], which is
@@ -311,9 +335,43 @@ object AnalysisSession {
             )
         }
         area.getExtensionPoint<FirExtensionRegistrarAdapter>(FirExtensionRegistrarAdapter.name)
-            .registerExtension(McpScriptRegistrar(), owner)
+            .registerExtension(McpScriptRegistrar(lowered = false), owner)
     }
 }
+
+/**
+ * [file]'s diagnostics, less the unused-value warnings on the body's last value: an eval runs the body as a lambda,
+ * whose last value is its result, where analysis keeps the initializer, which discards it. Like `collectDiagnostics`,
+ * this reports no syntax errors; see [SnippetParser.parsePsi].
+ */
+fun KaSession.collectSnippetDiagnostics(file: KtFile, filter: KaDiagnosticCheckerFilter): List<KaDiagnosticWithPsi<*>> {
+    val body = (file.script?.declarations?.singleOrNull() as? KtScriptInitializer)?.body
+    val tail: Set<PsiElement> = tailValues(body).toSet()
+    return file.collectDiagnostics(filter).filterNot { it.factoryName in UNUSED_VALUE && it.psi in tail }
+}
+
+/**
+ * The expressions that take [e]'s use, by FirUnusedCheckerBase's rules: a block passes it to its last statement,
+ * parentheses to their content, an exhaustive `if` or `when` to each branch, a `try` to its block and each `catch`.
+ * Whatever is not modelled here only keeps a warning, never drops one.
+ */
+@OptIn(KaIdeApi::class)
+private fun KaSession.tailValues(e: KtExpression?): Sequence<KtExpression> = when (e) {
+    null -> emptySequence()
+    is KtBlockExpression -> tailValues(e.statements.lastOrNull())
+    is KtParenthesizedExpression -> tailValues(e.expression)
+    is KtIfExpression -> if (e.`else` == null) emptySequence() else tailValues(e.then) + tailValues(e.`else`)
+    is KtWhenExpression -> {
+        // computeMissingCases ignores `else`; resolution counts it first.
+        val exhaustive = e.entries.any { it.isElse } || e.computeMissingCases().isEmpty()
+        if (exhaustive) e.entries.asSequence().flatMap { tailValues(it.expression) } else emptySequence()
+    }
+    is KtTryExpression -> tailValues(e.tryBlock) + e.catchClauses.asSequence().flatMap { tailValues(it.catchBody) }
+    else -> sequenceOf(e)
+}
+
+/** FirUnusedExpressionChecker's warnings. The return-value checker's are left alone: it follows more edges. */
+private val UNUSED_VALUE = setOf("UNUSED_EXPRESSION", "UNUSED_LAMBDA_EXPRESSION")
 
 /** Jar-url separator: archive path before it, entry path after, so a trailing one asks for the archive's root.
  *  Inlined rather than read off `URLUtil` — two divergent copies of that class are on the classpath and only

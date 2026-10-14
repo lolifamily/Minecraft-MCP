@@ -57,7 +57,7 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
     val wantEnv = envRows(shards.filterIsInstance<Shard.Env>().firstOrNull()?.members.orEmpty(), pinned)
     val shardPlan = resolveShards(dir, shards, wantEnv)
     // !available() tells a deleted mixin jar from a platform that never builds one.
-    if (shardPlan.stale.isEmpty() && (mixinOverlay.isFile || !MixinProbe.available())) {
+    if (shardPlan.hit && (mixinOverlay.isFile || !MixinProbe.available())) {
         // The quiet path says so out loud: it opens no zip and writes nothing, so with no line of its own a
         // working cache and a pass that never ran look identical in the log.
         Constants.LOG.info("[mcp-aw] {} shard(s) reused, nothing rebuilt", shards.size)
@@ -94,8 +94,8 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
         sweepStale(dir, publishStamps(dir, shards, shardPlan.out, failed, wantEnv) + mixinOverlay.name)
     }
     Constants.LOG.info(
-        "[mcp-aw] {} of {} shard(s) rebuilt: {} classes{}",
-        shardPlan.stale.size, shards.size, written,
+        "[mcp-aw] {} of {} shard(s) rebuilt, {} jar(s) gone since the last build: {} classes{}",
+        shardPlan.stale.size, shards.size, shardPlan.gone, written,
         rename?.let { " (renamed against ${it.size} runtime class names)" }.orEmpty(),
     )
     return listOfNotNull(mixinOverlay.takeIf { withMixin }) + shardPlan.out.values.filter { it.isFile } + files
@@ -273,10 +273,11 @@ private val ALIGNMENT = java.util.concurrent.ConcurrentHashMap<String, String>()
  * Realign `moduleName` with the `$suffix` this declaration's own internal members actually carry.
  *
  * A call to an internal member is mangled `name$sanitize(moduleName)`, and the compiler reads moduleName from
- * the metadata proto — so a jar whose published member names were renamed without updating that field links
- * against a method that does not exist, and it fails at the call site rather than at compile time. The
- * JvmMethodSignature is renamed correctly, which makes it the reference. Aligned jars stop at the comparison;
- * as of 2.4.20 only kotlin-metadata-jvm needs the rewrite.
+ * the metadata proto — so a jar whose moduleName was rewritten while its member names were not links against a
+ * method that does not exist, and it fails at the call site rather than at compile time. The JvmMethodSignature
+ * names what the bytecode declares, which makes it the reference. Aligned jars stop at the comparison; as of
+ * 2.4.21 only kotlin-metadata-jvm needs the rewrite — its shadow relocation (org.jetbrains.kotlin →
+ * kotlin.metadata.internal) reaches the moduleName string but not the sanitized `$org_jetbrains_kotlin_…` suffix.
  */
 private fun alignModuleName(current: String?, fns: List<KmFunction>, props: List<KmProperty>, set: (String) -> Unit): Boolean {
     // `NameUtils.sanitizeAsJavaIdentifier`'s rule: every char that is not a letter or digit becomes `_`.
@@ -345,7 +346,7 @@ private fun rewriteMetadata(cap: MetaCapture, owner: String, rename: OverlayRena
             c.constructors.forEach { it.visibility = open(it.visibility) }
             openMembers(c.functions, c.properties, c.typeAliases, open)
             aligned = alignModuleName(c.moduleName, c.functions, c.properties) { c.moduleName = it }
-            rename?.let { KmRemap(it).rename(c) }
+            rename?.let { KmRemap(it).rename(c, owner) }
         }
         is KotlinClassMetadata.FileFacade -> aligned = openPackage(parsed.kmPackage, owner, open, rename)
         is KotlinClassMetadata.MultiFileClassPart -> aligned = openPackage(parsed.kmPackage, owner, open, rename)

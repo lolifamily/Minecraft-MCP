@@ -52,7 +52,7 @@ tasks.withType<dev.detekt.gradle.Detekt>().configureEach {
 }
 
 dependencies {
-    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.20")
+    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
     // Dokka — same buildSrc-classpath route as the Kotlin plugin above, so the multiloader-common convention's
     // `plugins.withId("org.jetbrains.dokka")` reacts to leaves applying it.
     implementation("org.jetbrains.dokka:dokka-gradle-plugin:2.3.0-Beta")
@@ -60,7 +60,7 @@ dependencies {
     // DetektExtension directly. The rule for all three: on this classpath AND out of settings.gradle.kts's
     // pluginManagement — listed in both, a plugin loads twice and the second scope dies with
     // "No service of type ClassLoaderScope". None of them drags a kotlin-gradle-plugin of its own.
-    implementation("io.github.ben-manes:gradle-versions-plugin:0.64.0")
+    implementation("io.github.ben-manes:gradle-versions-plugin:0.65.0")
     implementation("org.jlleitschuh.gradle:ktlint-gradle:14.2.0")
     // 2.0.0-alpha line (new plugin id 'dev.detekt'): the stable 1.x line rejects our JDK-25 build's --jvm-target 25.
     implementation("dev.detekt:detekt-gradle-plugin:2.0.0-alpha.6")

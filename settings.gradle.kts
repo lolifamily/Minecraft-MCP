@@ -14,7 +14,7 @@ pluginManagement {
     // version in the project that applies it; see those files. A plugin listed BOTH here and on the buildSrc
     // classpath loads twice, and the second scope dies with "No service of type ClassLoaderScope".
     plugins {
-        id("net.neoforged.moddev") version "2.0.147"
+        id("net.neoforged.moddev") version "2.0.148"
     }
 }
 

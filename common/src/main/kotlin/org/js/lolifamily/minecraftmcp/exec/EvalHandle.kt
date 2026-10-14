@@ -17,4 +17,10 @@ class EvalHandle internal constructor(private val task: EvalTask) {
     fun cancel() {
         task.cancel()
     }
+
+    /** The caller is gone for good — a client that hung up: cancel, and seal the eval's output without reading it.
+     *  [cancel] alone is for a caller that will still read [future]. */
+    fun dispose() {
+        task.dispose()
+    }
 }

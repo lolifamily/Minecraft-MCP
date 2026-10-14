@@ -92,7 +92,7 @@ plugins.withId("org.jetbrains.kotlin.jvm") {
         isCanBeResolved = true
         isTransitive = false
     }
-    dependencies.add("kotlinScriptingFriend", "org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.20")
+    dependencies.add("kotlinScriptingFriend", "org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.21")
     // Kotlin bytecode target = bytecodeVersion; the toolchain stays at java_version.
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions {
@@ -175,7 +175,7 @@ repositories {
 
 dependencies {
 
-    // ══ DO NOT BUMP kotlin 2.4.20 OR byte-buddy 1.18.14 AS A ROUTINE DEPENDENCY UPDATE ══
+    // ══ DO NOT BUMP kotlin 2.4.21 OR byte-buddy 1.18.14 AS A ROUTINE DEPENDENCY UPDATE ══
     //
     // The two have nothing to do with each other. Each is pinned on its own, for the same reason: THIS CODE
     // REACHES DEEP INTO THAT LIBRARY'S INTERNALS — unstable, undocumented API that moves in patch releases.
@@ -201,9 +201,9 @@ dependencies {
     // live ONLY on the self-managed masking loader, never on the game/module classpath. Embeddable variants, to
     // match the runtime jars staged into mcp-kotlin. Of the scripting stack only a handful of classes survive,
     // out of scripting-common and the compiler plugin.
-    compileOnly("org.jetbrains.kotlin:kotlin-scripting-common:2.4.20")
-    compileOnly("org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.20")
-    compileOnly("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.4.20")
+    compileOnly("org.jetbrains.kotlin:kotlin-scripting-common:2.4.21")
+    compileOnly("org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.21")
+    compileOnly("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.4.21")
 
     // ByteBuddy (core-vs-agent split: see mcp.McpRun). Compile-only here; each loader puts them on its own
     // runtime classpath. The bootstrap bridge is compile-only everywhere.
@@ -214,16 +214,16 @@ dependencies {
     // tiny-remapper + ASM, compile-only. The REPL links these to remap compiled-script bytecode
     // (mojmap -> runtime namespace) on non-mojmap production runtimes.
     compileOnly("net.fabricmc:tiny-remapper:0.14.1")
-    compileOnly("org.ow2.asm:asm") { version { prefer("9.10.1") } }
+    compileOnly("org.ow2.asm:asm") { version { prefer("9.11") } }
     // ClassRemapper for the overlay's intermediary->mojmap rename (ClasspathWiden); tiny-remapper's own
     // transitive dep, runtime scope.
-    compileOnly("org.ow2.asm:asm-commons") { version { prefer("9.10.1") } }
+    compileOnly("org.ow2.asm:asm-commons") { version { prefer("9.11") } }
     // ClassNode for MixinProbe's declaration diff — Mixin's own transitive dep, so it is there whenever
     // that class has anything to do.
-    compileOnly("org.ow2.asm:asm-tree") { version { prefer("9.10.1") } }
+    compileOnly("org.ow2.asm:asm-tree") { version { prefer("9.11") } }
     // Kotlin private/protected access: the access-widen overlay flips the visibility in each Kotlin class's
     // @Metadata proto. kotlin-metadata-jvm is the stable read/modify/write API for that.
-    compileOnly("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.20")
+    compileOnly("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
     // Forge Mixed SRG: RemapCacheBuilder.tsrgProvider reads forge's TSRG2 via mapping-io (tiny-remapper's
     // own transitive dep, runtime scope, so declare it explicitly for compile).
     compileOnly("net.fabricmc:mapping-io:0.9.1")

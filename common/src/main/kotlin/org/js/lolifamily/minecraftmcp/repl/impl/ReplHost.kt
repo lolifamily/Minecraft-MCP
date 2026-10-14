@@ -225,7 +225,7 @@ object ReplHost {
             }
             if (value is Iterator<*> && isBuilderIterator(value)) {
                 val errored = AtomicBoolean(false)
-                IterEval(guardIterator(value, out, errored), errored)
+                IterEval(guardIterator(value, out, errored), errored, value as? McpScope<*>)
             } else {
                 // Eager, unlike the drain below: `toString()` is caller code and a game object's reads game state,
                 // so it belongs on the thread that ran the eval. The cost is that a huge value spends that tick —

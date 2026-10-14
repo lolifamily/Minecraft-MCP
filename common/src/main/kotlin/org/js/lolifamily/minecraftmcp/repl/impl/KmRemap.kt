@@ -128,11 +128,12 @@ internal fun Metadata.fieldOr(name: String, fallback: Any?): Any? {
 @Suppress("OPT_IN_USAGE_ERROR", "OPT_IN_USAGE")
 internal class KmRemap(private val r: Remapper) {
 
-    /** Rename [c]'s own name, its annotations, supertypes, constructors, enum entries and every member. */
-    fun rename(c: KmClass) {
-        // Read BEFORE c.name moves: member lookups key on the owner in the SOURCE namespace, and renaming the
-        // class first would hand every member below a name the tables have never heard of.
-        val owner = c.name.replace('.', '$')
+    /**
+     * Rename [c]'s own name, its annotations, supertypes, constructors, enum entries and every member. [owner] is the
+     * class file [c] came from, in the source namespace member lookups key on. Passed in, not derived from [c]'s name:
+     * a named local class's (`Mcp_eval_17.MyPos`) does not even spell its class file (`Mcp_eval_17$1$MyPos`).
+     */
+    fun rename(c: KmClass, owner: String) {
         mapClassName(c.name)?.let { c.name = it }
         c.annotations.replaceAll(::renameAnnotation)
         c.supertypes.forEach { renameType(it) }
