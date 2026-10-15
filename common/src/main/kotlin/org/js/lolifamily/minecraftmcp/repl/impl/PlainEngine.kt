@@ -83,9 +83,7 @@ import org.js.lolifamily.minecraftmcp.exec.GuardLane
 import org.js.lolifamily.minecraftmcp.repl.scope.ScriptScope
 import java.io.File
 import java.util.concurrent.CancellationException
-import java.util.concurrent.locks.ReentrantLock
 import java.util.function.BooleanSupplier
-import kotlin.concurrent.withLock
 import kotlin.script.experimental.api.ScriptDiagnostic
 
 /**
@@ -116,10 +114,6 @@ internal object PlainEngine {
 
     @Volatile
     private var warm: Warm? = null
-
-    /** The FIR caches under a CLI session are single-threaded, so one compile at a time. Every other compile
-     *  waits its turn here, which is why [compile]'s first [checkpoint] comes the moment it gets the lock. */
-    private val compileLock = ReentrantLock()
 
     /**
      * A compiled snippet, or why it did not compile. [Ok.resultField] comes from the lowering's
@@ -174,8 +168,9 @@ internal object PlainEngine {
         // rejects a module file newer than what it was pinned to.
         val pinned = LanguageVersion.fromVersionString(parentApiVersion)
         val widened = assembleCompileClasspath(cpFiles, PlainEngine::class.java.classLoader, pinned)
-        // Only the configuration holds this one, and nothing reads it. A compile's diagnostics are read after
-        // compileLock is released, so each failure collects into a collector of its own — see failed().
+        // Only the configuration holds this one, and nothing reads it. A compile's diagnostics are read on another
+        // thread while the next compile may already be running, so each failure collects into a collector of its
+        // own — see failed().
         val collector = ScriptDiagnosticsMessageCollector(null)
 
         // create(), not the bare constructor: it is what registers the extension storage the IR extension
@@ -245,70 +240,71 @@ internal object PlainEngine {
     }
 
     /**
-     * Compile [code] to woven class bytes. Off-tick, and [warmUp] must already have run — warming here would
-     * silently drop its SPLIT api pinning, since the first call is the one that sticks. [name] becomes the
-     * generated class's name, so a fixed one would give every snippet the same class.
+     * Compile [code] to woven class bytes. On the compiler thread (`ReplBridge.COMPILER`) and nowhere else: the FIR
+     * caches under a CLI session are single-threaded, and that one thread is all that keeps two compiles out of them
+     * at once. [warmUp] must already have run — warming here would silently drop its SPLIT api pinning, since the
+     * first call is the one that sticks. [name] becomes the generated class's name, so a fixed one would give every
+     * snippet the same class.
      *
      * Once [abandoned] answers true — the eval was cancelled or reaped, so nothing will read the result — the
-     * next [checkpoint] ends the compile: one still waiting on [compileLock] never starts, and one under way
-     * stops before the checkers or the backend, whichever it reaches next. Nothing stops one inside a phase:
-     * the frontend never polls for cancellation, and the backend polls once before lowering and once after
-     * codegen, with nothing in between. An interrupt is ruled out: the compiler maps its cached jar handles
-     * lazily, and a map on an interrupted thread closes a shared handle that later compiles keep using.
+     * next [checkpoint] ends the compile: one still queued never starts, and one under way stops before the
+     * checkers or the backend, whichever it reaches next. Nothing stops one inside a phase: the frontend never
+     * polls for cancellation, and the backend polls once before lowering and once after codegen, with nothing in
+     * between. An interrupt is ruled out: the compiler maps its cached jar handles lazily, and a map on an
+     * interrupted thread closes a shared handle that later compiles keep using.
      */
-    fun compile(code: String, name: String, guardLane: GuardLane?, evalId: Int, abandoned: BooleanSupplier): Compiled =
-        compileLock.withLock {
-            checkpoint(abandoned)
-            val w = warm ?: error("plain engine not warmed")
-            val renderInternalNames = w.configuration.renderDiagnosticInternalName
+    fun compile(code: String, name: String, guardLane: GuardLane?, evalId: Int, abandoned: BooleanSupplier): Compiled {
+        checkpoint(abandoned)
+        val w = warm ?: error("plain engine not warmed")
+        val renderInternalNames = w.configuration.renderDiagnosticInternalName
 
-            val moduleData = FirSourceModuleData(
-                Name.special("<$name>"),
-                w.libraryList.regularDependencies,
-                emptyList(),
-                w.libraryList.friendDependencies,
-                JvmPlatforms.defaultJvmPlatform,
-            )
-            val session: FirSession = FirJvmSessionFactory.createSourceSession(
-                moduleData,
-                javaSourcesScope = AbstractProjectFileSearchScope.EMPTY,
-                createIncrementalCompilationSymbolProviders = { null },
-                extensionRegistrars = registrars,
-                configuration = w.configuration,
-                context = w.sessionContext,
-                needRegisterJavaElementFinder = true,
-                kmpModuleKind = KmpModuleKind.SingleModule,
-                init = {},
-            )
+        val moduleData = FirSourceModuleData(
+            Name.special("<$name>"),
+            w.libraryList.regularDependencies,
+            emptyList(),
+            w.libraryList.friendDependencies,
+            JvmPlatforms.defaultJvmPlatform,
+        )
+        val session: FirSession = FirJvmSessionFactory.createSourceSession(
+            moduleData,
+            javaSourcesScope = AbstractProjectFileSearchScope.EMPTY,
+            createIncrementalCompilationSymbolProviders = { null },
+            extensionRegistrars = registrars,
+            configuration = w.configuration,
+            context = w.sessionContext,
+            needRegisterJavaElementFinder = true,
+            kmpModuleKind = KmpModuleKind.SingleModule,
+            init = {},
+        )
 
-            val reporter = DiagnosticsCollectorImpl()
-            // The extension is what McpScriptConfigurator.accepts matches; the stem is what the script class is named
-            // after. The path must be non-null or `CompilerMessageLocationWithRange.create` drops the whole
-            // location, and every diagnostic arrives without a line to point at.
-            val fileName = "$name$SCRIPT_EXT"
-            val source = KtInMemoryTextSourceFile(fileName, fileName, code)
-            val firFiles = listOf(buildSnippetFir(w.parser, session, source, reporter))
-            val (scopeSession, fir) = session.runResolution(firFiles)
-            checkpoint(abandoned)
-            session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Common)
-            session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Platform)
-            if (reporter.hasErrors) return failed(reporter, renderInternalNames)
+        val reporter = DiagnosticsCollectorImpl()
+        // The extension is what McpScriptConfigurator.accepts matches; the stem is what the script class is named
+        // after. The path must be non-null or `CompilerMessageLocationWithRange.create` drops the whole
+        // location, and every diagnostic arrives without a line to point at.
+        val fileName = "$name$SCRIPT_EXT"
+        val source = KtInMemoryTextSourceFile(fileName, fileName, code)
+        val firFiles = listOf(buildSnippetFir(w.parser, session, source, reporter))
+        val (scopeSession, fir) = session.runResolution(firFiles)
+        checkpoint(abandoned)
+        session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Common)
+        session.runCheckers(scopeSession, fir, reporter, MppCheckerKind.Platform)
+        if (reporter.hasErrors) return failed(reporter, renderInternalNames)
 
-            checkpoint(abandoned)
-            val frontend = AllModulesFrontendOutput(listOf(SingleModuleFrontendOutput(session, scopeSession, fir)))
-            val emitted = emitBytecode(w, TargetId(name, "java-production"), frontend, reporter, yieldTypes(fir, session))
-            if (reporter.hasErrors) return failed(reporter, renderInternalNames)
+        checkpoint(abandoned)
+        val frontend = AllModulesFrontendOutput(listOf(SingleModuleFrontendOutput(session, scopeSession, fir)))
+        val emitted = emitBytecode(w, TargetId(name, "java-production"), frontend, reporter, yieldTypes(fir, session))
+        if (reporter.hasErrors) return failed(reporter, renderInternalNames)
 
-            val raw = LinkedHashMap<String, ByteArray>()
-            for (f in emitted.state.factory.asList()) raw[f.relativePath] = f.asByteArray()
-            // The lowering tags the script class with its own name and its result field, so nothing here guesses.
-            val result = extractResultFields(emitted.irModule).values.firstOrNull()
-            val mainClass = result?.scriptClassName?.asString() ?: scriptClassName(emitted.irModule)
-            val woven = weaveClasses(raw, guardLane, evalId, w.classpath)
-            val resultCone = result?.let { resultConeType(fir) }
-            val resultType = result?.let { resultTypeName(resultCone, it.fieldTypeName) }
-            return Compiled.Ok(woven, mainClass, result?.fieldName?.asString(), resultType, valueClassName(resultCone, session))
-        }
+        val raw = LinkedHashMap<String, ByteArray>()
+        for (f in emitted.state.factory.asList()) raw[f.relativePath] = f.asByteArray()
+        // The lowering tags the script class with its own name and its result field, so nothing here guesses.
+        val result = extractResultFields(emitted.irModule).values.firstOrNull()
+        val mainClass = result?.scriptClassName?.asString() ?: scriptClassName(emitted.irModule)
+        val woven = weaveClasses(raw, guardLane, evalId, w.classpath)
+        val resultCone = result?.let { resultConeType(fir) }
+        val resultType = result?.let { resultTypeName(resultCone, it.fieldTypeName) }
+        return Compiled.Ok(woven, mainClass, result?.fieldName?.asString(), resultType, valueClassName(resultCone, session))
+    }
 
     /** Where an abandoned compile ends — see [compile]. Nobody reads the throw: the cancel or reap that set
      *  [abandoned] already answered the caller. */
@@ -316,8 +312,8 @@ internal object PlainEngine {
         if (abandoned.asBoolean) throw CancellationException("compile abandoned: its eval already ended")
     }
 
-    /** A failure's diagnostics, in a collector of its own. The lane renders them only after [compileLock] is
-     *  released, by which time the next compile may be running — a list it could reach would be cleared or
+    /** A failure's diagnostics, in a collector of its own. The lane renders them only after this compile has
+     *  returned, by which time the next compile may be running — a list it could reach would be cleared or
      *  rewritten before, or while, it is read. */
     private fun failed(reporter: BaseDiagnosticsCollector, renderInternalNames: Boolean): Compiled.Failed {
         val messages = ScriptDiagnosticsMessageCollector(null)

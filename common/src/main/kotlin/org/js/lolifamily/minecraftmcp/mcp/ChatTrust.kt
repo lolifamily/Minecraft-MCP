@@ -1,5 +1,6 @@
 package org.js.lolifamily.minecraftmcp.mcp
 
+import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.repl.Mappings
@@ -13,6 +14,9 @@ import java.lang.reflect.Method
  * or none at all — a formatting or cross-server plugin builds its lines with MiniMessage / legacy codes, whose
  * output is literal text. That last case is what earns the machinery: forwarded chat arrives as a SYSTEM
  * message on every version, so no structural signal sees it.
+ *
+ * A key the client's language does not define denies like a chat key: chat-type keys are data, and Paper sends
+ * every plugin-formatted line as `paper:raw`, a bare `%s`.
  *
  * Best effort, deliberately: the point is keeping unrelated chatter out of a command's result, and a hostile
  * server can wrap anything in any key anyway — `allow_untrusted_chat` is the boundary, this is the noise
@@ -36,14 +40,25 @@ object ChatTrust {
     private const val MAX_DEPTH = 16
 
     /** [getContents] is null on 1.18.2, where the component IS the translatable rather than holding one. */
-    private class Reader(private val getContents: Method?, private val translatable: Class<*>, private val getKey: Method) {
+    private class Reader(
+        private val getContents: Method?,
+        private val translatable: Class<*>,
+        private val getKey: Method,
+        private val getArgs: Method,
+    ) {
 
-        fun keyOf(c: Component): String? = try {
-            val holder: Any? = if (getContents == null) c else getContents.invoke(c)
-            if (translatable.isInstance(holder)) getKey.invoke(holder) as? String else null
-        } catch (_: Throwable) {
-            null
+        fun keyOf(c: Component): String? = translatableOf(c)?.let { getKey.invoke(it) as? String }
+
+        /** The siblings, plus a translatable's arguments: the `%s` slots hold whole components, and
+         *  [Component.getSiblings] never lists them. Only a [Component] argument can nest a key; a string or
+         *  number one is plain text. */
+        fun childrenOf(c: Component): List<Component> {
+            val args = translatableOf(c)?.let { getArgs.invoke(it) as Array<*> } ?: return c.siblings
+            return args.filterIsInstance<Component>() + c.siblings
         }
+
+        private fun translatableOf(c: Component): Any? =
+            (if (getContents == null) c else getContents.invoke(c)).takeIf { translatable.isInstance(it) }
     }
 
     @Volatile
@@ -63,7 +78,7 @@ object ChatTrust {
     @JvmStatic
     fun isUntrusted(c: Component): Boolean {
         val r = reader ?: return true
-        return scan(c, r, 0) <= 0
+        return runCatching { scan(c, r, 0) <= 0 }.getOrDefault(true)
     }
 
     /** -1 denied, 0 no key anywhere, 1 keyed and clean. A denied key ANYWHERE wins, so this cannot return on
@@ -72,10 +87,10 @@ object ChatTrust {
         if (depth >= MAX_DEPTH) return -1
         var state = 0
         r.keyOf(c)?.let { k ->
-            if (DENY.any { k.startsWith(it) }) return -1
+            if (DENY.any { k.startsWith(it) } || !Language.getInstance().has(k)) return -1
             state = 1
         }
-        for (s in c.siblings) {
+        for (s in r.childrenOf(c)) {
             val sub = scan(s, r, depth + 1)
             if (sub < 0) return -1
             if (sub > 0) state = 1
@@ -97,10 +112,16 @@ object ChatTrust {
                 method(COMPONENT, component, "getContents") ?: return null,
                 tc,
                 method(TRANSLATABLE_CONTENTS, tc, "getKey") ?: return null,
+                method(TRANSLATABLE_CONTENTS, tc, "getArgs") ?: return null,
             )
         }
         // 1.18.2
         val legacy = cls(TRANSLATABLE_COMPONENT) ?: return null
-        return Reader(null, legacy, method(TRANSLATABLE_COMPONENT, legacy, "getKey") ?: return null)
+        return Reader(
+            null,
+            legacy,
+            method(TRANSLATABLE_COMPONENT, legacy, "getKey") ?: return null,
+            method(TRANSLATABLE_COMPONENT, legacy, "getArgs") ?: return null,
+        )
     }
 }

@@ -75,10 +75,10 @@ internal fun shardsOf(entries: List<CpEntry>): List<Shard> {
  * A changed environment changes what EVERY shard's bytes mean. The delete is housekeeping ONLY — a file
  * another instance holds open survives it on Windows — so correctness rides on `envChanged` by itself: it
  * forces every lookup to miss, and the rebuild overwrites whatever the delete left behind. Reading the old
- * rows back after a failed delete is exactly how every shard would falsely hit.
+ * rows back after a failed delete is exactly how every shard would falsely hit. [rebuild] takes the same path.
  */
-internal fun resolveShards(dir: File, shards: List<Shard>, wantEnv: List<String>): ShardPlan {
-    val envChanged = readEnvRows(File(dir, ENV_STAMP)) != wantEnv
+internal fun resolveShards(dir: File, shards: List<Shard>, wantEnv: List<String>, rebuild: Boolean): ShardPlan {
+    val envChanged = rebuild || readEnvRows(File(dir, ENV_STAMP)) != wantEnv
     if (envChanged) dir.listFiles()?.forEach { runCatching { it.delete() } }
     val known = if (envChanged) emptyMap() else readModsStamp(File(dir, MODS_STAMP))
     val out = LinkedHashMap<Shard, File>()

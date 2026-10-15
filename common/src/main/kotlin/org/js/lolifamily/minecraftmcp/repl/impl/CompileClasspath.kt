@@ -5,15 +5,24 @@ import org.js.lolifamily.minecraftmcp.Constants
 import java.io.File
 import java.net.URLClassLoader
 
+/** The first call's answer, handed to every later one. */
+private var assembled: List<File>? = null
+
 /**
  * Turn the enumerated game classpath into the one the K2 frontend is handed: drop the jars that poison its
  * index, fold duplicate libraries, and prepend an access-widened overlay ([widenClasspath]).
+ *
+ * Once per process: a second build would rewrite jars the compiler already holds open. Synchronized because the
+ * analysis session may ask while the compiler is still warming.
  */
+@Synchronized
 internal fun assembleCompileClasspath(cpFiles: List<File>, baseLoader: ClassLoader, pinned: LanguageVersion?): List<File> {
+    assembled?.let { return it }
     val cleanCp   = dropIndexPoison(cpFiles)
     val entries   = dedupByTypeSet(cleanCp, ourLoaderJars(baseLoader))
     val widenedCp = widenClasspath(entries, pinned)
     logClasspath(widenedCp)
+    assembled = widenedCp
     return widenedCp
 }
 

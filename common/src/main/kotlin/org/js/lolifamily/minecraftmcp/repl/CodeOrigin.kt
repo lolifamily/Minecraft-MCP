@@ -8,10 +8,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Who put each compile-classpath jar there, for the access-widen overlay to shard by.
  *
- * User space (mods, plugins, and the libraries they carry) gets one shard per jar, so updating one rebuilds
- * one. Everything else — the loader, its dependencies, the server libraries, our own jar-in-jar, mc-symbols —
- * is the environment: rarely touched, and when it is touched every shard's bytes change anyway, so it is one
- * merged shard whose staleness forces a full rebuild.
+ * User space (mods, plugins, the libraries they carry, and the dev classes `mcp.dev.classes` names) gets one
+ * shard per jar, so updating one rebuilds one. Everything else — the loader, its dependencies, the server
+ * libraries, our own jar-in-jar, mc-symbols — is the environment: rarely touched, and when it is touched every
+ * shard's bytes change anyway, so it is one merged shard whose staleness forces a full rebuild.
  *
  * Filled by the collectors as they resolve; read by `widenClasspath`. Must stay in `...repl`, not `repl.impl`:
  * the collectors are game-loader owned and the overlay runs on the masking loader.

@@ -229,8 +229,8 @@ class Lane internal constructor(override val name: String, private val liveProbe
     }
 
     /**
-     * Every route into `active`: the compile-completion handoff on the short-lived compile thread once
-     * [EvalTask.start] finishes compiling, and [stepAll]'s flush of an eval it stepped but didn't finish.
+     * Every route into `active`: the compile-completion handoff on the compiler thread once [EvalTask.start]
+     * finishes compiling, and [stepAll]'s flush of an eval it stepped but didn't finish.
      * Publish the task into `active`, then re-read the epoch it was bound to at submit. Epoch unchanged: it waits
      * for the next pump. Epoch advanced while it was compiling: it's stale, so pull it back out and kill it here,
      * completing its future — otherwise the blocked caller hangs on a queue that will never be pumped again.

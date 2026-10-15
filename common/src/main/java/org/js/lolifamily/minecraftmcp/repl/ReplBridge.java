@@ -24,6 +24,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -54,12 +56,35 @@ public final class ReplBridge {
     private static volatile MaskingClassLoader masking; // built once by maskingLoader()
     private static volatile boolean maskingReady = false; // masking loader built + MaskingBridge resolved
 
+    /** The thread {@link #COMPILER} last made: what {@link #compile(String, GuardLane, int, BooleanSupplier)} holds
+     *  its callers to. */
+    private static volatile Thread compilerThread;
+
+    /**
+     * The one thread the compiler runs on. Its FIR caches are single-threaded and nothing locks them: every caller is
+     * a task here, run in submission order — warmup first ({@link #startBackgroundWarmup}), then each eval's compile.
+     * One thread for the life of the process, too: every thread that looks a class up through the compiler leaves an
+     * entry, for good, in a cache nothing ever disposes ({@code KotlinBinaryClassCache}).
+     *
+     * <p>Nothing the warmup waits on may be queued here: it heads the queue, so it would be waiting on itself. An
+     * {@link Executor}, not an {@code ExecutorService}: {@code shutdownNow()} interrupts, and {@code PlainEngine.compile}
+     * says why that thread must never be interrupted.
+     */
+    public static final Executor COMPILER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mcp-compile");
+        t.setDaemon(true);
+        t.setPriority(Thread.NORM_PRIORITY);   // set, not inherited: its creator may be a worker that died mid-warmup
+        t.setContextClassLoader(Constants.GAME_LOADER);
+        compilerThread = t;
+        return t;
+    });
+
     // ---- Eager background warmup (see CommonClass.init + startBackgroundWarmup) -------------------------------
     // The whole first-warm is moved OFF the first execute_code and onto background threads at init, so the first
     // eval is already warm. Two independent init tasks run in parallel (they don't contend — remap is I/O/subprocess,
     // preload is CPU): a remap thread (fetch mojmap symbol jars) and a preload thread (load the compiler working
-    // set). A gate thread waits for BOTH (warmupLatch), then builds the compiler + runs one dummy eval. NONE of
-    // this runs on the game init thread — init() only spawns and returns, never blocks game startup.
+    // set). A gate — COMPILER's first task — waits for BOTH (warmupLatch), then builds the compiler + runs one dummy
+    // eval. NONE of this runs on the game init thread — init() only queues and spawns, never blocks game startup.
     // The four ①②③④ timestamps feed one startup-breakdown log at the end of startBackgroundWarmup; warmDone
     // (read by McpServer) and warmupLatch are what control flow actually gates on.
     /** ①: {@code CommonClass.init} trigger — the baseline the other three timestamps are relative to. */
@@ -74,7 +99,8 @@ public final class ReplBridge {
     public static volatile boolean warmDone = false;
     /** No recorded working-set list at start ⇒ this launch trains one. */
     public static volatile boolean trainingMode = false;
-    /** Counted down by the remap thread and the preload thread; the gate thread awaits both before building. */
+    /** Counted down by the remap thread and the preload thread; the gate awaits both before building. Neither may
+     *  run on {@link #COMPILER}: the gate awaiting them heads its queue. */
     public static final CountDownLatch warmupLatch = new CountDownLatch(2);
     /** Gates {@link #buildClasspath} on a host that has plugins — not on their jars, which are all loaded before
      *  any is enabled, but on the urls a plugin attaches to its own loader inside {@code onEnable}, which
@@ -92,8 +118,9 @@ public final class ReplBridge {
     }
 
     /**
-     * Compile {@code code} to an opaque handle, OFF any tick — pure computation, no game state. The
-     * handle is a masking-loaded type the game loader only ever passes back to {@link #execute(Object, String, Capture)}.
+     * Compile {@code code} to an opaque handle, on {@link #COMPILER} and nowhere else — pure computation, no game
+     * state. The handle is a masking-loaded type the game loader only ever passes back to
+     * {@link #execute(Object, String, Capture)}.
      *
      * @param code      the snippet source to compile
      * @param guardLane the target lane's scriptguard, woven into the snippet as a per-tick timeout check, or
@@ -103,9 +130,14 @@ public final class ReplBridge {
      *                  still queued then never starts, and one under way stops at its next phase; both throw
      *                  {@link java.util.concurrent.CancellationException}
      * @return an opaque compiled-script handle for {@link #execute(Object, String, Capture)}
-     * @throws Exception if masking-loader init or compilation fails
+     * @throws IllegalStateException off {@link #COMPILER}: that thread is all that keeps two compiles out of the
+     *                               compiler's caches at once, and a race there corrupts them without a sound
+     * @throws Exception             if masking-loader init or compilation fails
      */
     public static Object compile(String code, GuardLane guardLane, int evalId, BooleanSupplier abandoned) throws Exception {
+        if (Thread.currentThread() != compilerThread) {
+            throw new IllegalStateException("compile on " + Thread.currentThread().getName() + ", off the compiler thread");
+        }
         ensureInit();
         return host.compile(code, classpath, guardLane, evalId, abandoned);
     }
@@ -197,6 +229,10 @@ public final class ReplBridge {
             // MC jar declares the same FQNs as mc-symbols.jar. The classpath is first-wins: appended, the
             // runtime jar would answer for every mojmap class and every member read resolve to an obf name.
             if (bundle != null) front.add(bundle.getSymbolsJar().toFile());
+            // Then the code being edited, ahead of any copy that could shadow it: a built jar of the same mod, a
+            // repack of its union.
+            File dev = ModJarCollector.devClasses();
+            if (dev != null) front.add(dev);
             // Then ours: fabric-language-kotlin ships an srg-remapped kotlin-stdlib, and the compiler can only
             // link the kotlin it RUNS on.
             front.addAll(ours);
@@ -267,8 +303,9 @@ public final class ReplBridge {
         warmupLatch.countDown();
     }
 
-    /** Spawn the warmup threads described above: preload, and the gate that awaits both halves. Called once from
-     *  CommonClass.init. Both run below-normal priority to yield to the game's own startup work. */
+    /** Start the warmup described above: the preload thread, and the gate that awaits both halves as {@link #COMPILER}'s
+     *  first task. Called once from CommonClass.init. Both run below-normal priority to yield to the game's own startup
+     *  work; the gate hands the compiler thread back at normal priority, which is what evals compile at. */
     public static void startBackgroundWarmup() {
         // Decided once, here. Anything carrying a Bukkit layer waits for its signal — see pluginsLatch for what
         // the wait is for, which is NOT whether the plugin jars are enumerable yet. No Bukkit means no plugins,
@@ -301,7 +338,9 @@ public final class ReplBridge {
         p.setContextClassLoader(Constants.GAME_LOADER);
         p.start();
 
-        Thread g = new Thread(() -> {
+        COMPILER.execute(() -> {
+            Thread self = Thread.currentThread();
+            self.setPriority(Thread.NORM_PRIORITY - 2);
             try {
                 warmupLatch.await();
                 buildClasspath();
@@ -314,6 +353,7 @@ public final class ReplBridge {
             } catch (Throwable t) {
                 Constants.LOG.warn("[mcp-repl/warm] compiler warmup failed (first eval will lazy-rebuild)", t);
             } finally {
+                self.setPriority(Thread.NORM_PRIORITY);
                 warmDoneNanos = System.nanoTime();
                 warmDone = true;
                 // The one read of the ①②③④ timestamps: log the startup breakdown. remap and preload ran in
@@ -325,11 +365,7 @@ public final class ReplBridge {
                         (preloadDoneNanos - initStartNanos) / 1_000_000,
                         (warmDoneNanos - gateOpen) / 1_000_000);
             }
-        }, "mcp-warmup-gate");
-        g.setDaemon(true);
-        g.setPriority(Thread.NORM_PRIORITY - 2);
-        g.setContextClassLoader(Constants.GAME_LOADER);
-        g.start();
+        });
     }
 
     /** The masking loader, built once and shared by every masking-only entry point. */

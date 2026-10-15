@@ -9,10 +9,10 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * One eval scheduled on a lane. Compilation runs OFF the tick (pure computation) on a short-lived thread;
- * once compiled the task enters the lane and is EXECUTED ON THE TICK THREAD by the pump — so the snippet
- * runs with the real server/client/render thread identity (`ensureOnSameThread` passes), not a
- * surrogate thread.
+ * One eval scheduled on a lane. Compilation runs OFF the tick (pure computation) on the compiler thread
+ * ([ReplBridge.COMPILER]); once compiled the task enters the lane and is EXECUTED ON THE TICK THREAD by the
+ * pump — so the snippet runs with the real server/client/render thread identity (`ensureOnSameThread`
+ * passes), not a surrogate thread.
  *
  * Cross-tick work is native Kotlin: a snippet whose value is an `iterator { ... yield() ... }` hands back an
  * [IterEval], and the pump advances that iterator one element per tick on the tick thread, so `yield()`
@@ -29,7 +29,9 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class EvalTask(
     private val code: String,
-    private val onCompiled: (EvalTask) -> Unit, // enqueue into the lane once compiled
+    /** Hands the compiled task to its driver. Runs on the compiler thread, so it must not block: every compile still
+     *  queued waits behind it. */
+    private val onCompiled: (EvalTask) -> Unit,
     /** The lane epoch this task was submitted against; if its heartbeat stopped for good while it was still
      *  compiling, it's reaped unrun. */
     val epoch: Long,
@@ -64,9 +66,10 @@ internal class EvalTask(
 
     /** Compile off the tick, then enqueue. The pump does the rest, on the tick thread. */
     fun start() {
-        @Suppress("ktlint:standard:wrapping")
-        val th = Thread({
-            // This thread owns the future until onCompiled hands the task to a driver.
+        ReplBridge.COMPILER.execute {
+            // Named per eval: what the compiler logs carries no eval id of its own, only the thread's name.
+            Thread.currentThread().name = "mcp-compile-$id"
+            // This task owns the future until onCompiled hands it to a driver.
             try {
                 handle = ReplBridge.compile(code, guardLane, id, future::isDone) // OFF-TICK: instrument+remap
                 onCompiled(this) // now eligible to be executed on the tick
@@ -78,10 +81,7 @@ internal class EvalTask(
                 // render never runs; and a render that throws reaches the caller rather than stranding it.
                 future.complete(Outcome(true) { "eval failed to start:\n" + EvalRender.stack(t) })
             }
-        }, "mcp-compile-$id")
-        th.isDaemon = true
-        th.contextClassLoader = Constants.GAME_LOADER
-        th.start()
+        }
     }
 
     /**

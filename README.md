@@ -401,9 +401,27 @@ launch.
 | `mcp.port`  | `25599`        | Listener port. Set = bound exactly or fail. Unset climbs through `25608`; that choice is logged, never saved.           |
 | `mcp.token` | generated once | Bearer token. Set it to pin one; otherwise read it from the file. Pin from `A-Za-z0-9._~-` or the `?token=` form drops. |
 
-Those two are the whole of normal configuration. Everything below is an escape hatch: you reach for it because
-of a specific symptom, never because of a preference. Every key below resolves from the same three sources as
-the two above.
+Those two are the whole of normal configuration; developing a mod against this one adds a third. Everything past
+that is an escape hatch: you reach for it because of a specific symptom, never because of a preference. Every key
+below resolves from the same three sources as the two above.
+
+### Developing a mod against it
+
+A mod in development runs from class directories, which the access-widen overlay cannot read: their public API
+compiles, their `private` and `protected` members do not. Name them and they are packed into one jar every
+launch, widened like an installed mod:
+
+| setting           | default | meaning                                                                                                |
+|-------------------|---------|--------------------------------------------------------------------------------------------------------|
+| `mcp.dev.classes` | unset   | Your mod's class output dirs, joined with the platform path separator (`;` on Windows, `:` elsewhere). |
+
+Gradle gives Java and Kotlin a dir each; the main source set's `output.classesDirs` is the list:
+
+```kotlin
+"-Dmcp.dev.classes=" + sourceSets["main"].output.classesDirs.joinToString(File.pathSeparator)
+```
+
+This mod's own dev runs point it at their own output, so a snippet reaches this mod's private members as well.
 
 ### Escape hatches
 
@@ -460,7 +478,8 @@ training, chat capture, server-stop reap and the lane heartbeats.
 
 The dev run configs also set `mcp.kotlin.libs`, `mcp.repl.classes` and `mcp.bridge.jar`, pointing the masking
 loader and the patch bootstrap at build outputs. They are build plumbing, not configuration: a production mod
-jar carries all three payloads inside itself and needs none of them.
+jar carries all three payloads inside itself and needs none of them. `mcp.repl.classes` also tells the overlay
+this mod's code may have changed with no version to say so, and every such launch rebuilds it from scratch.
 
 Do **not** add `--add-modules=jdk.httpserver`. MC always launches by main class name, never `-m`, so the
 initial module is unnamed and JEP 261 makes `jdk.httpserver` a root automatically — verified on both launch

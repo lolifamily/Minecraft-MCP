@@ -9,10 +9,13 @@ val mcpVersions = the<mcp.McpVersions>()
 val modId = providers.gradleProperty("mod_id").get()
 val projectPath = project.path
 
-// Run JVM args: shared values via mcp.McpRun.jvmArgs; only replClassesDir differs. neoforge's Kotlin classes
-// land in build/classes/kotlin/main. Built here at script top level (Project scope) so `layout` resolves — inside
-// runs.configureEach the receiver is RunModel where `layout`/`project` won't. Fed through MDG's jvmArgument() below.
-val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath)
+// Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. neoforge's Java and Kotlin classes
+// land in build/classes/{java,kotlin}/main, the REPL impl in the latter. Built here at script top level (Project
+// scope) so `layout` resolves — inside runs.configureEach the receiver is RunModel where `layout`/`project` won't.
+// Fed through MDG's jvmArgument() below.
+val javaClasses = layout.buildDirectory.dir("classes/java/main").get().asFile.absolutePath
+val kotlinClasses = layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath
+val mcpArgs = mcp.McpRun.jvmArgs(project, kotlinClasses, listOf(javaClasses, kotlinClasses))
 
 // Deobfuscation flag, from the active node's gradle.properties.
 val unobf = mcpVersions.flag("unobfuscated").get()

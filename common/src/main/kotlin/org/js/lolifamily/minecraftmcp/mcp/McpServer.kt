@@ -422,7 +422,7 @@ class McpServer private constructor() {
         // Registered inside submit(), before the eval starts, so a cancel for an already-running eval always
         // finds it. remove(key, handle) below clears only our own entry — client reusing an id, newer put wins.
         val key = "$reqSession:${idKey(id)}"
-        // submit() registers and only then starts a thread, so it can throw with the entry already in — and the
+        // submit() registers and only then queues the compile, so it can throw with the entry already in — and the
         // finally below starts a line too late to take it back. Bare key: submit never returned, so the entry
         // under it is ours.
         val handle = try {

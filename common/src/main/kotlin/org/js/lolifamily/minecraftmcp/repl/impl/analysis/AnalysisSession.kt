@@ -212,8 +212,8 @@ object AnalysisSession {
     private fun build(): Built {
         val raw = ReplHost.lastClasspath
             ?: error("no classpath yet — the game side hands one over on the first eval, so run one first")
-        // Same three arguments PlainEngine.warmUp passes, so widenClasspath's stamp cache hits what the
-        // compiler already built instead of writing a second, differently-pinned overlay.
+        // Same three arguments PlainEngine.warmUp passes, though only the first call builds: every later one gets
+        // that call's list back, so this is the classpath the compiler was built on.
         val pinned = LanguageVersion.fromVersionString(masking?.parentApiVersion())
         val widened = assembleCompileClasspath(raw, AnalysisSession::class.java.classLoader, pinned)
 

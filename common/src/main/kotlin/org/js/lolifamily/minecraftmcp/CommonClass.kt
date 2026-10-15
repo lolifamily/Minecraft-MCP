@@ -65,7 +65,7 @@ object CommonClass {
         }
 
         // Independent of both remap and the compiler, so it starts here rather than inside
-        // startBackgroundWarmup, whose gate thread would delay warmDone by however long the attach takes.
+        // startBackgroundWarmup, whose gate would delay warmDone by however long the attach takes.
         PatchWarmup.start()
 
         // The first needsRemap() here probes the runtime naming namespace ONCE, before any script compiles, and

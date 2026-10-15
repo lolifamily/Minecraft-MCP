@@ -23,10 +23,12 @@ val forgeVersion = mc.versions.forge.get()
 // so deps below add to it via the string-invoke "jarJar"(...).
 val jarJarExt = the<JarJarExtension>()
 
-// Run JVM args: shared values via mcp.McpRun.jvmArgs; only replClassesDir differs. forge co-locates Kotlin+Java
-// in build/sourcesSets/main (co-location fix). Built here at Project scope so `layout` resolves — inside
-// runs.configureEach the receiver is an FG7 run config where `layout` won't. Fed through FG7's jvmArgs() below.
-val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("sourcesSets/main").get().asFile.absolutePath)
+// Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. forge co-locates Kotlin+Java
+// in build/sourcesSets/main (co-location fix), so that one dir is all of them. Built here at Project scope so
+// `layout` resolves — inside runs.configureEach the receiver is an FG7 run config where `layout` won't. Fed through
+// FG7's jvmArgs() below.
+val classesDir = layout.buildDirectory.dir("sourcesSets/main").get().asFile.absolutePath
+val mcpArgs = mcp.McpRun.jvmArgs(project, classesDir, listOf(classesDir))
 
 // Same reason as mcpArgs: `sourceSets` doesn't resolve against the run-config receiver inside runs.configureEach.
 val mainSourceSet = sourceSets["main"]

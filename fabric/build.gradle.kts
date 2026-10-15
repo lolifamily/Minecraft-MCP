@@ -36,10 +36,13 @@ val unobf = mcpVersions.flag("unobfuscated").get()
 apply(plugin = if (unobf) "net.fabricmc.fabric-loom" else "net.fabricmc.fabric-loom-remap")
 val loom = the<LoomGradleExtensionAPI>()
 
-// Run JVM args: shared values via mcp.McpRun.jvmArgs; only replClassesDir differs. fabric's Kotlin classes
-// land in build/classes/kotlin/main. Built here at Project scope so `layout` resolves — inside runs.configureEach
-// the receiver is a Loom run config where `layout` won't. Fed through Loom's jvmArguments below.
-val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath)
+// Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. fabric's Java and Kotlin classes
+// land in build/classes/{java,kotlin}/main, the REPL impl in the latter. Built here at Project scope so `layout`
+// resolves — inside runs.configureEach the receiver is a Loom run config where `layout` won't. Fed through Loom's
+// jvmArguments below.
+val javaClasses = layout.buildDirectory.dir("classes/java/main").get().asFile.absolutePath
+val kotlinClasses = layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath
+val mcpArgs = mcp.McpRun.jvmArgs(project, kotlinClasses, listOf(javaClasses, kotlinClasses))
 
 val mcVersion = mc.versions.minecraft.get()
 val fabricLoaderVersion = mc.versions.fabricLoader.get()

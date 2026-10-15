@@ -1,6 +1,7 @@
 package org.js.lolifamily.minecraftmcp.repl
 
 import org.js.lolifamily.minecraftmcp.Constants
+import org.js.lolifamily.minecraftmcp.Props
 import org.js.lolifamily.minecraftmcp.platform.Services
 import org.js.lolifamily.minecraftmcp.platform.services.IPlatformHelper
 import org.js.lolifamily.minecraftmcp.platform.services.ModCode
@@ -26,6 +27,35 @@ import kotlin.jvm.optionals.getOrNull
  * filesystem goes through [JarLocator], and only a root with no file behind it at all reaches [ModJarCache].
  */
 object ModJarCollector {
+
+    /** The launch option naming a dev run's class dirs, [File.pathSeparator]-separated. */
+    const val DEV_CLASSES = "mcp.dev.classes"
+
+    /**
+     * The dirs [DEV_CLASSES] names, packed into one jar every launch — a directory has no container to stamp.
+     * User space, so it shards like an installed mod. Null when it names none, which also drops the last jar.
+     */
+    @JvmStatic
+    fun devClasses(): File? {
+        val jar = Services.PLATFORM.cacheDir.resolve("dev-classes.jar").toFile()
+        val named = Props.str(DEV_CLASSES).orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }.map { File(it.trim()) }
+        val (dirs, missing) = named.partition { it.isDirectory }
+        if (missing.isNotEmpty()) Constants.LOG.warn("[mcp-repl/dev] {} names no directory at {}", DEV_CLASSES, missing)
+        if (dirs.isEmpty()) {
+            jar.delete()
+            return null
+        }
+        return try {
+            jar.parentFile.mkdirs()
+            ModJarCache.writeJar(dirs.map { it.toPath() }, jar)
+            CodeOrigin.mark(jar, null)
+            Constants.LOG.info("[mcp-repl/dev] {} dev class dir(s) packed into {}", dirs.size, jar)
+            jar
+        } catch (t: Throwable) {
+            Constants.LOG.warn("[mcp-repl/dev] packing {} failed; their non-public members stay closed", dirs, t)
+            null
+        }
+    }
 
     /** Real backing jars / repacked class jars for every loaded mod (+ nested), deduped by absolute path. */
     @JvmStatic

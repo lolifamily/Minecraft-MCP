@@ -29,7 +29,8 @@ internal object ModJarCache {
      * Repack a virtual root's `.class` tree into a JAR, keyed by [cacheName], published by atomic rename.
      *
      * Reused while the container jar's stamp still matches, so rebuilding a container rebuilds every JiJ it
-     * carries — version bump or not, which is what a debug build keeping its version needs.
+     * carries — version bump or not, which is what a debug build keeping its version needs. No container, no
+     * reuse: nothing vouches for the old jar.
      */
     fun repack(mc: ModCode, old: Map<String, String>, now: MutableMap<String, String>): File? {
         val root = mc.path
@@ -38,10 +39,10 @@ internal object ModJarCache {
             base.mkdirs()
             val name = cacheName(mc)
             val jar = File(base, name)
-            // No container: fall back to plain existence (the pre-stamp behavior) rather than record an
-            // entry that can never be checked.
+            // No container: a dev mod's union over its build dirs, on Forge and NeoForge. Reused on existence
+            // alone, it froze at the first launch's classes.
             val stamp = containerOf(root)?.let { stampOf(it) }
-            if (!jar.isFile || (stamp != null && old[name] != rowOf(stamp, jar))) writeJar(root, jar)
+            if (stamp == null || !jar.isFile || old[name] != rowOf(stamp, jar)) writeJar(listOf(root), jar)
             if (stamp != null) now[name] = rowOf(stamp, jar)
             return jar
         } catch (t: Throwable) {
@@ -50,8 +51,9 @@ internal object ModJarCache {
         }
     }
 
-    /** Every `.class` and `.kotlin_module` under [root], as a STORED jar published by atomic rename. */
-    private fun writeJar(root: Path, dest: File) {
+    /** Every `.class` and `.kotlin_module` under [roots], as one STORED jar published by atomic rename. A path two
+     *  roots both carry goes to the first. */
+    fun writeJar(roots: List<Path>, dest: File) {
         val seen = HashSet<String>()
         AtomicFiles.publishing(dest.toPath()) { part ->
             JarOutputStream(BufferedOutputStream(FileOutputStream(part.toFile()), 1 shl 16)).use { jos ->
@@ -60,13 +62,15 @@ internal object ModJarCache {
                 jos.putNextEntry(JarEntry("META-INF/").apply { method = java.util.zip.ZipEntry.STORED; size = 0; crc = 0 })
                 jos.closeEntry()
                 seen.add("META-INF/")
-                Files.walk(root).use { walk ->
-                    // `.kotlin_module` too, or the frontend cannot see a file facade's top-level declarations
-                    // (kfflib's FORGE_BUS, MOD_CONTEXT) even with the class right there.
-                    walk.filter { p ->
-                        val n = if (Files.isRegularFile(p)) p.fileName?.toString() else null
-                        n != null && (n.endsWith(".class") || n.endsWith(".kotlin_module"))
-                    }.forEach { src -> writeStoredEntry(jos, root, src, seen) }
+                for (root in roots) {
+                    Files.walk(root).use { walk ->
+                        // `.kotlin_module` too, or the frontend cannot see a file facade's top-level declarations
+                        // (kfflib's FORGE_BUS, MOD_CONTEXT) even with the class right there.
+                        walk.filter { p ->
+                            val n = if (Files.isRegularFile(p)) p.fileName?.toString() else null
+                            n != null && (n.endsWith(".class") || n.endsWith(".kotlin_module"))
+                        }.forEach { src -> writeStoredEntry(jos, root, src, seen) }
+                    }
                 }
             }
         }

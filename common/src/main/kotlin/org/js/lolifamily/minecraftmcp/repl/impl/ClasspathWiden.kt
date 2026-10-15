@@ -2,6 +2,7 @@ package org.js.lolifamily.minecraftmcp.repl.impl
 
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.js.lolifamily.minecraftmcp.Constants
+import org.js.lolifamily.minecraftmcp.Props
 import org.js.lolifamily.minecraftmcp.platform.Services
 import org.js.lolifamily.minecraftmcp.repl.MixinProbe
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
@@ -55,7 +56,10 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
     val mixinOverlay = File(dir, "mixin-overlay.jar")
     val shards = shardsOf(entries)
     val wantEnv = envRows(shards.filterIsInstance<Shard.Env>().firstOrNull()?.members.orEmpty(), pinned)
-    val shardPlan = resolveShards(dir, shards, wantEnv)
+    // Running from our own build output: our code changes there unseen — a directory has no contentKey for env.stamp.
+    val rebuild = Props.str("mcp.repl.classes") != null
+    if (rebuild) Constants.LOG.info("[mcp-aw] mcp.repl.classes set: running from build output, every shard rebuilds")
+    val shardPlan = resolveShards(dir, shards, wantEnv, rebuild)
     // !available() tells a deleted mixin jar from a platform that never builds one.
     if (shardPlan.hit && (mixinOverlay.isFile || !MixinProbe.available())) {
         // The quiet path says so out loud: it opens no zip and writes nothing, so with no line of its own a

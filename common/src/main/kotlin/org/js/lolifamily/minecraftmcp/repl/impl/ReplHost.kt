@@ -178,7 +178,7 @@ object ReplHost {
      *  under. Minted here so the compiler and the failure report can never disagree about which eval it was. */
     private val evalSeq = AtomicLong()
 
-    /** Compile [code]. Off-tick; [PlainEngine] serializes compilation, and gives one up once [abandoned]. */
+    /** Compile [code]. On the compiler thread only, like [PlainEngine.compile], which gives one up once [abandoned]. */
     internal fun compile(
         code: String,
         cpFiles: List<File>,

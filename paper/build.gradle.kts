@@ -16,10 +16,11 @@ val mcpVersions = the<mcp.McpVersions>()
 val unobf: Boolean = mcpVersions.flag("unobfuscated").get()
 val mcVersion: String = mc.versions.minecraft.get()
 
-// Run JVM args: shared values via mcp.McpRun.jvmArgs; only replClassesDir differs. paper's Kotlin classes land in
-// build/classes/kotlin/main. multiloader-loader already names `runServer` in runTaskNames, so copyMcpKotlin,
-// :bridge:jar and the JVM-version pin come for free.
-val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath)
+// Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. paper's Kotlin classes land in
+// build/classes/kotlin/main. No dev classes: run-paper loads this plugin from its built jar, which the overlay already
+// widens. multiloader-loader already names `runServer` in runTaskNames, so copyMcpKotlin, :bridge:jar and the
+// JVM-version pin come for free.
+val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath, null)
 
 // Minecraft is here only to COMPILE common's injected source, a third of which references net.minecraft. Version and
 // mappings are byte-for-byte common's — any divergence forks the cache key and turns a hit into a real remap.
