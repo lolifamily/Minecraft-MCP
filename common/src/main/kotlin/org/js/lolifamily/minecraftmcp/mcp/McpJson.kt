@@ -74,9 +74,13 @@ internal object McpJson {
     // ---- initialize ----------------------------------------------------------------------------
 
     /** The `initialize` prose: launch constants a script could read for itself, carried here so no eval is
-     *  spent asking. The mod's own version is not repeated — `serverInfo.version` has it. */
-    fun instructions(): String = "Minecraft ${Services.PLATFORM.minecraftVersion} on ${Services.PLATFORM.platformId}, " +
-        if (Services.PLATFORM.isDedicatedServer) "dedicated server." else "physical client."
+     *  spent asking. The mod's own version is not repeated — `serverInfo.version` has it. The game dir goes
+     *  last, unpunctuated: a trailing period would read as part of the path. */
+    fun instructions(): String {
+        val p = Services.PLATFORM
+        val side = if (p.isDedicatedServer) "dedicated server" else "physical client"
+        return "Minecraft ${p.minecraftVersion} on ${p.platformId}, $side. Game directory: ${p.gameDir.toAbsolutePath().normalize()}"
+    }
 
     // ---- tools/list ----------------------------------------------------------------------------
 

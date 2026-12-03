@@ -4,6 +4,7 @@ import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.security.AuthGate
 import org.js.lolifamily.minecraftmcp.security.ClientAuthProbe
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
@@ -53,6 +54,10 @@ class Lane internal constructor(override val name: String, private val liveProbe
     @Volatile
     private var currentEpoch: Long = 0
 
+    /** Throwable classes [pump] has logged, each once: it runs every tick, so a bug that throws every time would
+     *  otherwise repeat its stack every time. */
+    private val pumpFailures = ConcurrentHashMap.newKeySet<String>()
+
     override val isReady: Boolean
         get() = liveProbe.isLive(tickSource)
 
@@ -65,8 +70,8 @@ class Lane internal constructor(override val name: String, private val liveProbe
         try {
             pumpBody(self)
         } catch (t: Throwable) {
-            // Class name, not the throwable: formatting a script-defined toString() is part of what we contain.
-            Constants.LOG.error("[exec] {} lane pump failed ({})", name, t.javaClass.name)
+            // Whole, stack and all: a snippet's own throw is answered in stepOnce or unwind, so what lands here is ours.
+            if (pumpFailures.add(t.javaClass.name)) Constants.LOG.error("[exec] {} lane pump failed (logged once)", name, t)
         }
     }
 

@@ -9,10 +9,8 @@ empty-blocks:
 
 exceptions:
   TooGenericExceptionCaught:
-    # Checked site by site. Each remaining one is a degradation boundary whose expected failures are Errors —
-    # NoClassDefFoundError, VerifyError, and ScriptTimeoutError (an Error by design, so a snippet can't swallow
-    # its own timeout) — which catch(Exception) cannot see. The three sites with a closed throws contract are
-    # already narrowed.
+    # Checked site by site: each guards code that may throw anything, or a step that may fail alone, or rethrows.
+    # Many expect Errors (NoClassDefFoundError, ScriptTimeoutError), which catch(Exception) cannot see.
     active: false
 
 style:

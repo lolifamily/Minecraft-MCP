@@ -6,6 +6,10 @@ import org.js.lolifamily.minecraftmcp.exec.Capture;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -24,10 +28,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * unrelated chat during the window mixes in, and a reply slower than the window is missed. What lands in the
  * window is filtered by {@link ChatTrust} unless {@code allowUntrusted}.
  *
- * <p>Loads only when the client path is actually taken, so it never touches client classes on a dedicated
- * server.
+ * <p>Loaded on the client only — by its tick heartbeat and by the client path — so it never touches client
+ * classes on a dedicated server.
  */
-final class ClientCommandRunner {
+public final class ClientCommandRunner {
 
     /** Prefix on every line THIS class inserts, so a reader (the LLM) can tell our notes from real captured
      *  game output, which is never prefixed. */
@@ -36,7 +40,21 @@ final class ClientCommandRunner {
     /** How long the chat-capture window stays open after the send goes out, collecting feedback. */
     private static final long CAPTURE_WINDOW_MS = 500;
 
+    /** Sends waiting for the next client tick; only {@link #drain} runs them. Not vanilla's task queue: a
+     *  disconnect clears that one ({@code Minecraft#dropAllTasks}), stranding whoever waits on what it held. */
+    private static final Queue<Runnable> PENDING = new ConcurrentLinkedQueue<>();
+
     private ClientCommandRunner() {}
+
+    /**
+     * Run the sends queued since the last client tick. Called by the client tick heartbeat ({@code MixinMinecraft}):
+     * a live game tick is the only place a send runs — never a world load or a disconnect's teardown, which render
+     * without ticking. A send queued just before a disconnect therefore runs once the connection is gone, and
+     * {@code ClientCommandCompat.send} refuses it. Never throws: each entry answers its own caller.
+     */
+    public static void drain() {
+        for (Runnable r = PENDING.poll(); r != null; r = PENDING.poll()) r.run();
+    }
 
     /**
      * Send {@code command} as the player and collect chat-window feedback for {@code CAPTURE_WINDOW_MS}.
@@ -61,28 +79,35 @@ final class ClientCommandRunner {
         AtomicInteger unsent = new AtomicInteger();                  // commands ClientCommandCompat.send rejected
         String failure = null;                                       // set below; reported WITH the capture, not instead
         try {
-            // Wait for the send to actually run before starting the 500ms clock: submit() runs on the next client
-            // tick, far later under load, so timing from submit would spend the clock before anything went out.
+            // Wait for the send to actually run before starting the 500ms clock: it runs on the next client tick,
+            // far later under load, so timing from the queueing would spend the clock before anything went out.
             // get() also happens-before the unsent reads below, so their visibility needs no guessing. The
             // ChatCapture window is open already — a client-side mod command can answer on the very send tick.
-            // Untimed, as ScreenshotRunner: the client loop has no terminal boundary, so a wait that never
-            // returns means the game has already stopped — and this thread is a daemon.
-            mc.submit(() -> {                                        // chat/command state is client-thread affine
-                if (mc.getConnection() == null) {
-                    unsent.set(cmds.size());
-                    return;
+            // Untimed: nothing clears PENDING, so a wait that never returns means a client that stopped ticking —
+            // a game that is gone — and this thread is a daemon.
+            CompletableFuture<Void> sent = new CompletableFuture<>();
+            PENDING.add(() -> {                                      // chat/command state is client-thread affine
+                try {
+                    // No connection check: send() makes its own, per command, on this thread.
+                    for (String cmd : cmds) {
+                        if (!ClientCommandCompat.send(mc, cmd)) unsent.incrementAndGet();
+                    }
+                    sent.complete(null);
+                } catch (Throwable t) {
+                    sent.completeExceptionally(t);                   // the caller waits on this: it must hear back
                 }
-                for (String cmd : cmds) {
-                    if (!ClientCommandCompat.send(mc, cmd)) unsent.incrementAndGet();
-                }
-            }).get();
+            });
+            sent.get();
             Thread.sleep(CAPTURE_WINDOW_MS);
-        } catch (Throwable t) {
-            // Never throws: the failure becomes an [mcp] note like every other, so the caller hands the return
-            // value straight back. Recorded rather than returned because the send already went out — whatever
-            // came back before the failure is real feedback, and returning here would drop it.
-            // Only ExecutionException is reachable: nothing interrupts an mcp-http thread (McpServer's pool).
-            failure = NOTE + " run failed: " + t;
+        } catch (ExecutionException e) {
+            // Recorded rather than returned: earlier lines may have gone out, and whatever came back before the
+            // failure is real feedback. Nothing else is caught: it can only come before the send, or from a JVM
+            // out of resources, and McpServer reports it either way.
+            failure = NOTE + " run failed: " + e.getCause();
+        } catch (InterruptedException e) {
+            // Unreachable — nothing interrupts an mcp-http thread (McpServer's pool) — but the flag is not ours to drop.
+            Thread.currentThread().interrupt();
+            failure = NOTE + " interrupted";
         } finally {
             ChatCapture.close(win);
         }

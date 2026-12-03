@@ -8,6 +8,7 @@ import org.js.lolifamily.minecraftmcp.platform.services.ModCode
 import org.js.lolifamily.minecraftmcp.platform.services.ModId
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
 import java.nio.file.Path
+import kotlin.jvm.optionals.getOrNull
 
 class FabricPlatformHelper : IPlatformHelper {
 
@@ -23,8 +24,8 @@ class FabricPlatformHelper : IPlatformHelper {
     override val isDedicatedServer: Boolean
         get() = FabricLoader.getInstance().environmentType == EnvType.SERVER
 
-    override val cacheDir: Path
-        get() = FabricLoader.getInstance().gameDir.resolve(Constants.CACHE_DIR_NAME)
+    override val gameDir: Path
+        get() = FabricLoader.getInstance().gameDir
 
     override val configPath: Path
         get() = FabricLoader.getInstance().configDir.resolve("${Constants.MOD_ID}.json")
@@ -55,5 +56,5 @@ class FabricPlatformHelper : IPlatformHelper {
     override val modVersion: String
         get() = FabricLoader.getInstance().getModContainer(Constants.MOD_ID)
             .map { it.metadata.version.friendlyString }
-            .orElse("unknown")
+            .getOrNull() ?: "unknown"
 }

@@ -231,7 +231,10 @@ object TimeoutGuard {
         s.timer = SCHEDULER.schedule({
             if (gen != s.gen) return@schedule   // retired while queued — nothing here is worth doing
             val subject = s.stepEval            // who the walk below is about to catch
-            val shot = Caught(laneThread, laneThread.stackTrace)
+            // The photo is the report's, the kill is the game's: a walk that fails costs the report its frame block,
+            // which [caughtHere] already omits for a null — never the kill below. Not runCatching: it allocates on failure,
+            // and a full heap is exactly when this fails.
+            val shot = try { Caught(laneThread, laneThread.stackTrace) } catch (_: Throwable) { null }
             synchronized(s) {
                 val victim = s.stepEval
                 if (gen != s.gen) return@schedule

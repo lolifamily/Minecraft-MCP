@@ -1,14 +1,14 @@
 import org.gradle.language.jvm.tasks.ProcessResources
-import org.jetbrains.dokka.gradle.DokkaExtension
 import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    `java-library`
+    id("mcp-java")
     `maven-publish`
-    id("mcp-base")   // dependencyUpdates + javac encoding + checkstyle, formerly the root's allprojects{}
+    id("org.jetbrains.kotlin.jvm")
+    id("org.jetbrains.dokka")
+    id("dev.detekt")
 }
 
 // Version coordinates for the active node — full contract on McpVersions. Registered as an extension so leaf
@@ -64,52 +64,57 @@ tasks.withType<JavaCompile>().configureEach {
     options.release.set(bytecodeVersion)
 }
 
-// Pack javadocJar from Dokka HTML (the JDK Javadoc task is Kotlin-blind). Guarded by plugins.withId so it fires
-// only where Dokka is applied.
-plugins.withId("org.jetbrains.dokka") {
-    tasks.named("javadoc") { enabled = false }
-    tasks.named<Jar>("javadocJar") {
-        from(tasks.named("dokkaGeneratePublicationHtml"))
-        from(layout.settingsDirectory.file("LICENSE"))
-    }
-    // Not a library — the docs are for whoever reads the code, so document everything, not just public.
-    configure<DokkaExtension> {
-        dokkaSourceSets.configureEach {
-            documentedVisibilities.set(VisibilityModifier.entries)
-        }
+// Pack javadocJar from Dokka HTML (the JDK Javadoc task is Kotlin-blind).
+tasks.named("javadoc") { enabled = false }
+tasks.named<Jar>("javadocJar") {
+    from(tasks.named("dokkaGeneratePublicationHtml"))
+    from(layout.settingsDirectory.file("LICENSE"))
+}
+// Not a library — the docs are for whoever reads the code, so document everything, not just public.
+dokka {
+    dokkaSourceSets.configureEach {
+        documentedVisibilities.set(VisibilityModifier.entries)
     }
 }
 
-// No `kotlin { }` accessor here (kotlin.jvm isn't in this script's plugins{} block), so configure the extension
-// by type.
-plugins.withId("org.jetbrains.kotlin.jvm") {
-    configure<KotlinJvmProjectExtension> {
-        jvmToolchain(javaVersion)
+kotlin {
+    jvmToolchain(javaVersion)
+}
+// Friend-path access to the scripting-compiler `internal` declarations PlainEngine reaches.
+val friendCfg = configurations.create("kotlinScriptingFriend") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+dependencies.add("kotlinScriptingFriend", "org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.21")
+// Kotlin bytecode target = bytecodeVersion; the toolchain stays at java_version.
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.fromTarget(kotlinJvmTarget))
+        // Game-loaded classes run on the GAME's kotlin (FLK on fabric), so pin to 2.0 — that's what lets
+        // fabric.mod.json require only FLK >= 1.11.0.
+        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
+        apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
+        // 2.0 is deprecated, and pinned on purpose, so its warning says nothing new. Once it is unsupported the
+        // compiler errors regardless of this flag.
+        freeCompilerArgs.add("-Xsuppress-version-warnings")
+        // -Xfriend-paths resolved lazily (config resolves at execution, not configuration time).
+        freeCompilerArgs.add(
+            friendCfg.elements.map { locs -> "-Xfriend-paths=" + locs.joinToString(",") { it.asFile.absolutePath } },
+        )
     }
-    // Friend-path access to the scripting-compiler `internal` declarations PlainEngine reaches.
-    val friendCfg = configurations.create("kotlinScriptingFriend") {
-        isCanBeConsumed = false
-        isCanBeResolved = true
-        isTransitive = false
-    }
-    dependencies.add("kotlinScriptingFriend", "org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.4.21")
-    // Kotlin bytecode target = bytecodeVersion; the toolchain stays at java_version.
-    tasks.withType<KotlinCompile>().configureEach {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.fromTarget(kotlinJvmTarget))
-            // Game-loaded classes run on the GAME's kotlin (FLK on fabric), so pin to 2.0 — that's what lets
-            // fabric.mod.json require only FLK >= 1.11.0.
-            languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
-            apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
-            // 2.0 is deprecated, and pinned on purpose, so its warning says nothing new. Once it is unsupported
-            // the compiler errors regardless of this flag.
-            freeCompilerArgs.add("-Xsuppress-version-warnings")
-            // -Xfriend-paths resolved lazily (config resolves at execution, not configuration time).
-            freeCompilerArgs.add(
-                friendCfg.elements.map { locs -> "-Xfriend-paths=" + locs.joinToString(",") { it.asFile.absolutePath } },
-            )
-        }
-    }
+}
+
+// Kotlin linters — ktlint (formatting, from mcp-base) + detekt (code smells / complexity). Each project lints only its
+// own src/main/kotlin — common's sources reach the loaders as a compileKotlin TASK input (not a sourceSet srcDir), so
+// ktlint/detekt scan common exactly once, in :common.
+//
+// Both settings must live here: detekt never auto-discovers config/detekt/detekt.yml, and without
+// buildUponDefaultConfig a custom config REPLACES the defaults instead of layering onto them. That file holds ONLY our
+// deviations from detekt's built-in defaults.
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(layout.settingsDirectory.file("config/detekt/detekt.yml"))
 }
 
 repositories {
@@ -175,7 +180,7 @@ repositories {
 
 dependencies {
 
-    // ══ DO NOT BUMP kotlin 2.4.21 OR byte-buddy 1.18.14 AS A ROUTINE DEPENDENCY UPDATE ══
+    // ══ DO NOT BUMP kotlin 2.4.21 OR byte-buddy 1.18.17 AS A ROUTINE DEPENDENCY UPDATE ══
     //
     // The two have nothing to do with each other. Each is pinned on its own, for the same reason: THIS CODE
     // REACHES DEEP INTO THAT LIBRARY'S INTERNALS — unstable, undocumented API that moves in patch releases.
@@ -207,26 +212,27 @@ dependencies {
 
     // ByteBuddy (core-vs-agent split: see mcp.McpRun). Compile-only here; each loader puts them on its own
     // runtime classpath. The bootstrap bridge is compile-only everywhere.
-    compileOnly("net.bytebuddy:byte-buddy:1.18.14")
-    compileOnly("net.bytebuddy:byte-buddy-agent:1.18.14")
+    compileOnly("net.bytebuddy:byte-buddy:1.18.17")
+    compileOnly("net.bytebuddy:byte-buddy-agent:1.18.17")
     compileOnly(project(":bridge"))
 
     // tiny-remapper + ASM, compile-only. The REPL links these to remap compiled-script bytecode
     // (mojmap -> runtime namespace) on non-mojmap production runtimes.
     compileOnly("net.fabricmc:tiny-remapper:0.14.1")
-    compileOnly("org.ow2.asm:asm") { version { prefer("9.11") } }
+    compileOnly("org.ow2.asm:asm") { version { prefer("9.11.1") } }
     // ClassRemapper for the overlay's intermediary->mojmap rename (ClasspathWiden); tiny-remapper's own
     // transitive dep, runtime scope.
-    compileOnly("org.ow2.asm:asm-commons") { version { prefer("9.11") } }
+    compileOnly("org.ow2.asm:asm-commons") { version { prefer("9.11.1") } }
     // ClassNode for MixinProbe's declaration diff — Mixin's own transitive dep, so it is there whenever
     // that class has anything to do.
-    compileOnly("org.ow2.asm:asm-tree") { version { prefer("9.11") } }
+    compileOnly("org.ow2.asm:asm-tree") { version { prefer("9.11.1") } }
     // Kotlin private/protected access: the access-widen overlay flips the visibility in each Kotlin class's
     // @Metadata proto. kotlin-metadata-jvm is the stable read/modify/write API for that.
     compileOnly("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
     // Forge Mixed SRG: RemapCacheBuilder.tsrgProvider reads forge's TSRG2 via mapping-io (tiny-remapper's
-    // own transitive dep, runtime scope, so declare it explicitly for compile).
-    compileOnly("net.fabricmc:mapping-io:0.9.1")
+    // own transitive dep, runtime scope, so declare it explicitly for compile). Keep in step with the force on
+    // multiloader-loader's mcpKotlin: that is what makes this the version that actually ships.
+    compileOnly("net.fabricmc:mapping-io:0.9.2")
 }
 
 listOf("apiElements", "runtimeElements", "sourcesElements", "javadocElements").forEach { variant ->

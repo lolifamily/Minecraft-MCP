@@ -1,8 +1,8 @@
 package org.js.lolifamily.minecraftmcp.repl
 
-import org.js.lolifamily.minecraftmcp.Constants
 import java.io.File
 import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 import java.nio.file.FileSystems
 import java.nio.file.Path
@@ -21,12 +21,11 @@ import java.nio.file.Paths
 object JarLocator {
 
     /** The real jar/dir File backing [loc], or null if it can't be resolved. */
-    @JvmStatic
     fun toJarFile(loc: URL?): File? {
         if (loc == null) return null
         val uri: URI = try {
             loc.toURI()
-        } catch (_: Throwable) {
+        } catch (_: URISyntaxException) {
             return null
         }
         return toJarFile(uri)
@@ -43,10 +42,10 @@ object JarLocator {
         if ("file".equals(uri.scheme, ignoreCase = true)) {
             try {
                 return File(uri)
-            } catch (_: Throwable) { /* fall through */ }
+            } catch (_: IllegalArgumentException) { /* fall through */ }
         }
         // 2) securejar union: (neoforge/forge) — the filesystem knows its real backing jar
-        try {
+        probing {
             val p: Path = Paths.get(uri) // UnionPath: the union provider is installed on FML loaders
             val fs = p.fileSystem
             val primary = fs.javaClass.getMethod("getPrimaryPath").invoke(fs)
@@ -58,8 +57,6 @@ object JarLocator {
                 val f = primary.toFile()
                 if (f.isFile) return f
             }
-        } catch (_: Throwable) {
-            // not a union fs (or getPrimaryPath absent on this version) — fall through to string parsing
         }
         // 3) last resort — strip to a bare path so all three shapes (file:/..., jar:file:/...!/,
         //    union:/...#<n>) converge on one File(path) build.
@@ -67,18 +64,12 @@ object JarLocator {
         //    in the jar name stays literal — do NOT URLDecoder.decode, which turns '+' into a space and would
         //    corrupt names like "Connector-1.0.0-beta.49+1.20.1.jar". Being decoded is also why the text must NOT
         //    go back through URI.create(): a literal space (E:/my mods/foo.jar) would make it throw.
-        try {
-            var s = (uri.schemeSpecificPart ?: uri.toString())
-                .substringAfter("file:")   // drop an embedded file: scheme; no match => unchanged
-                .substringBefore("!/")     // jar-internal entry suffix
-                .substringBefore("#")      // securejar union index
-            // On Windows this reads "/E:/..." — strip the slash before the drive.
-            if (s.length > 2 && s[0] == '/' && s[2] == ':') s = s.substring(1)
-            val f = File(s)
-            if (f.isFile) return f
-        } catch (t: Throwable) {
-            Constants.LOG.warn("[mcp-repl] cannot resolve jar file from URI {}", uri, t)
-        }
-        return null
+        var s = (uri.schemeSpecificPart ?: uri.toString())
+            .substringAfter("file:")   // drop an embedded file: scheme; no match => unchanged
+            .substringBefore("!/")     // jar-internal entry suffix
+            .substringBefore("#")      // securejar union index
+        // On Windows this reads "/E:/..." — strip the slash before the drive.
+        if (s.length > 2 && s[0] == '/' && s[2] == ':') s = s.substring(1)
+        return File(s).takeIf { it.isFile }
     }
 }

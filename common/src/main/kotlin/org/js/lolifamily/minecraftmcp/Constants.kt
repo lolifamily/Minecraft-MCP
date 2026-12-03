@@ -14,8 +14,8 @@ object Constants {
      *  goes through `Services.PLATFORM.cacheDir`. */
     const val CACHE_DIR_NAME = ".mcp-cache"
 
-    // @JvmField keeps `Constants.LOG` a plain static field, so the must-stay-Java readers (the mixins,
-    // ReplBridge, the masking loader) can read it as a field rather than through a getLOG() accessor.
+    // @JvmField keeps `Constants.LOG` a plain static field, so the mixins can read it as a field rather than
+    // through a getLOG() accessor.
     @JvmField
     val LOG: Logger = LoggerFactory.getLogger(MOD_NAME)
 
@@ -25,11 +25,9 @@ object Constants {
      *  init runs on carries the app loader, which sees neither MC nor any mod library — so a library resolving
      *  through the context loader fails on our threads and nowhere else. Read off this class, in the root
      *  package, so the masking loader delegates and both sides answer with one value. */
-    @JvmField
     val GAME_LOADER: ClassLoader = Constants::class.java.classLoader
 
     /** The loader that DEFINES the game's classes — not [GAME_LOADER], which on a plugin host only delegates to
      *  it. The symbol reference is deliberate: reobf remaps it per platform, so it always names the running MC. */
-    @JvmField
     val MC_LOADER: ClassLoader = net.minecraft.world.level.block.Blocks::class.java.classLoader
 }

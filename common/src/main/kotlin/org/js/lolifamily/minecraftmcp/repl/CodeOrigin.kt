@@ -26,12 +26,13 @@ object CodeOrigin {
      *  change there invalidates every shard, which is exactly what the environment shard already does. */
     val userSpace: MutableSet<File> = ConcurrentHashMap.newKeySet()
 
+    /** The user-space jars from the plugin side, jar-in-jar included, which spell MC in spigot's names on any host. */
+    val pluginSide: MutableSet<File> = ConcurrentHashMap.newKeySet()
+
     /** Our own jar. Located off [Constants] — root package, so the masking loader delegates and both sides
      *  answer with one value — and through [JarLocator], since a Forge union URI is not a `file:` one. */
     val self: File? by lazy {
-        runCatching {
-            JarLocator.toJarFile(Constants::class.java.protectionDomain?.codeSource?.location)?.absoluteFile
-        }.getOrNull()
+        JarLocator.toJarFile(Constants::class.java.protectionDomain?.codeSource?.location)?.absoluteFile
     }
 
     /** A cache file named after [id]. Prefix sanitized and capped — a JPMS module name is neither

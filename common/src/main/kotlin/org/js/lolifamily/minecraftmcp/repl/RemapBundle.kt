@@ -18,13 +18,17 @@ import java.nio.file.Paths
  * on the mere EXISTENCE of a bundle: what makes a dir a bundle has to have exactly one answer.
  *
  * Must stay in `...repl`, NOT `repl.impl`: `MaskingClassLoader` delegates this package to the parent, which is
- * what lets the masking-loaded `ScriptWeave` / [RemapCacheBuilder] and the game-loaded `ReplBridge` read one copy.
+ * what lets the masking-loaded `ScriptWeave` / [RemapCacheBuilder] and the game-loaded `ReplJars` read one copy.
  */
 class RemapBundle private constructor(val mappings: Path, val symbols: Path) {
 
     val symbolsJar: Path get() = symbols.resolve(MC_SYMBOLS)
 
     val deps: Path get() = symbols.resolve(DEPS_LIST)
+
+    /** Spigot's class names, for a hybrid's plugin jars, which spell MC in them whatever it runs. Null on any other
+     *  host: pure Paper's [mappings] already are this. */
+    val pluginMappings: Path? = mappings.resolveSibling(PLUGIN_MAPPINGS).takeIf { Files.isRegularFile(it) }
 
     companion object {
 
@@ -33,6 +37,9 @@ class RemapBundle private constructor(val mappings: Path, val symbols: Path) {
 
         /** API-dep probe list harvested from [MC_SYMBOLS]'s signatures, written beside it. */
         const val DEPS_LIST = "deps.txt"
+
+        /** See [pluginMappings]. */
+        const val PLUGIN_MAPPINGS = "plugin-mappings.tiny"
 
         /** The [IPlatformHelper.platformId] [MC_SYMBOLS] was built under. Read by [RemapCache], not by
          *  [isComplete]: it answers "built by THIS loader", not "is this dir a bundle". */
@@ -44,7 +51,6 @@ class RemapBundle private constructor(val mappings: Path, val symbols: Path) {
         /** The bundle, or null for a mojmap runtime / unsupported namespace / failed provisioning. Written by
          *  [RemapCache.provision] before it releases the warmup gate, so to every reader null means
          *  "decided, and there is none" rather than "not yet". */
-        @JvmStatic
         fun current(): RemapBundle? = active
 
         /** The minimum that is a bundle at all. */

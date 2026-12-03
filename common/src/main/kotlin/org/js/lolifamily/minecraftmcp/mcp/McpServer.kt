@@ -255,11 +255,9 @@ class McpServer private constructor() {
             OutputStreamWriter(ex.responseBody, StandardCharsets.UTF_8).use { GSON.toJson(response, it) }
         } catch (t: Throwable) {
             Constants.LOG.error("[MCP] handler error", t)
-            // Reaches the client only before sendHeaders; after it, the log line above is the whole report.
-            try {
-                sendJson(ex, 500, error(null, -32603, "Internal error: $t"))
-            } catch (_: Throwable) {
-            }
+            // A status is still ours only before sendHeaders. Past it, dispatch has already answered in the body, and
+            // what lands here is a write failing — a client that is gone, with nothing left to tell it.
+            if (ex.responseCode == -1) runCatching { sendJson(ex, 500, error(null, -32603, "Internal error: $t")) }
         } finally {
             ex.close()
         }
@@ -351,28 +349,36 @@ class McpServer private constructor() {
         val method = req.stringOr("method", "").orEmpty()
         val params = req.objOr("params")
 
-        val result = when (method) {
-            "initialize" -> {
-                @Suppress("ktlint:standard:wrapping")
-                success(id, jsonObject {
-                    addProperty("protocolVersion", PROTOCOL_VERSION)
-                    add("capabilities", jsonObject { add("tools", JsonObject()) })
-                    add("serverInfo", jsonObject {
-                        addProperty("name", Constants.MOD_ID)
-                        addProperty("version", Services.PLATFORM.modVersion)
+        val result = try {
+            when (method) {
+                "initialize" -> {
+                    @Suppress("ktlint:standard:wrapping")
+                    success(id, jsonObject {
+                        addProperty("protocolVersion", PROTOCOL_VERSION)
+                        add("capabilities", jsonObject { add("tools", JsonObject()) })
+                        add("serverInfo", jsonObject {
+                            addProperty("name", Constants.MOD_ID)
+                            addProperty("version", Services.PLATFORM.modVersion)
+                        })
+                        addProperty("instructions", instructions())
                     })
-                    addProperty("instructions", instructions())
-                })
+                }
+                "notifications/initialized" -> null
+                "notifications/cancelled" -> {
+                    handleCancel(params, reqSession)
+                    null
+                }
+                "ping" -> success(id, JsonObject())
+                "tools/list" -> success(id, jsonObject { add("tools", toolsList()) })
+                "tools/call" -> toolsCall(id, params, reqSession, ex.takeUnless { isNotification })
+                else -> error(id, -32601, "Method not found: $method")
             }
-            "notifications/initialized" -> null
-            "notifications/cancelled" -> {
-                handleCancel(params, reqSession)
-                null
-            }
-            "ping" -> success(id, JsonObject())
-            "tools/list" -> success(id, jsonObject { add("tools", toolsList()) })
-            "tools/call" -> toolsCall(id, params, reqSession, ex.takeUnless { isNotification })
-            else -> error(id, -32601, "Method not found: $method")
+        } catch (t: Throwable) {
+            // Past sendHeaders the status is spent but the body is not, and a JSON-RPC error is where a client looks
+            // anyway; the keep-alive spaces ahead of it are JSON whitespace. A notification's is dropped below, as its
+            // result is. toString() guarded: a script's own throwable can get here through a deferred render.
+            Constants.LOG.error("[MCP] {} failed", method, t)
+            error(id, -32603, "Internal error: " + runCatching { t.toString() }.getOrElse { t.javaClass.name })
         }
 
         return if (isNotification) null else result

@@ -34,7 +34,7 @@ class MixinMinecraftServer {
      * silent not-ready.
      */
     @Inject(method = "tickServer(Ljava/util/function/BooleanSupplier;)V", at = @At("RETURN"))
-    private void mcp$serverHeartbeat(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
+    private void mcpServerHeartbeat(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         Lanes.SERVER.pump(this);
     }
 
@@ -44,7 +44,7 @@ class MixinMinecraftServer {
      * to catch them, so a silently missing target would strand them and the callers blocked on them.
      */
     @Inject(method = "stopServer()V", at = @At("HEAD"))
-    private void mcp$serverStop(CallbackInfo ci) {
+    private void mcpServerStop(CallbackInfo ci) {
         long n = Lanes.SERVER.reapOnStop("server stopped");
         if (n > 0) Constants.LOG.info("[exec] server stopped — reaped {} eval(s)", n);
     }

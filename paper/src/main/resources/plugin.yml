@@ -19,5 +19,5 @@ load: STARTUP
 libraries:
   - org.jetbrains.kotlin:kotlin-stdlib:2.4.21
   - org.jetbrains.kotlin:kotlin-reflect:2.4.21
-  - net.bytebuddy:byte-buddy:1.18.14
-  - net.bytebuddy:byte-buddy-agent:1.18.14
+  - net.bytebuddy:byte-buddy:1.18.17
+  - net.bytebuddy:byte-buddy-agent:1.18.17

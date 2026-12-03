@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 class MixinChatComponentLegacy {
 
     @Inject(method = "addMessage(Lnet/minecraft/network/chat/Component;)V", at = @At("HEAD"))
-    private void mcp$capture(Component chatComponent, CallbackInfo ci) {
+    private void mcpCapture(Component chatComponent, CallbackInfo ci) {
         ChatCapture.append(chatComponent);
     }
 }

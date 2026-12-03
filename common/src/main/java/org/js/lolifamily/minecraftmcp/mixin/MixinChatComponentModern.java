@@ -23,17 +23,17 @@ class MixinChatComponentModern {
 
     /** The one entry that is player chat BY CONSTRUCTION — no content heuristic can be as certain. */
     @Inject(method = "addPlayerMessage", at = @At("HEAD"), remap = false)
-    private void mcp$capturePlayer(Component message, @Coerce Object signature, @Coerce Object tag, CallbackInfo ci) {
+    private void mcpCapturePlayer(Component message, @Coerce Object signature, @Coerce Object tag, CallbackInfo ci) {
         ChatCapture.append(message, true);
     }
 
     @Inject(method = "addServerSystemMessage(Lnet/minecraft/network/chat/Component;)V", at = @At("HEAD"), remap = false)
-    private void mcp$captureServerSystem(Component message, CallbackInfo ci) {
+    private void mcpCaptureServerSystem(Component message, CallbackInfo ci) {
         ChatCapture.append(message);
     }
 
     @Inject(method = "addClientSystemMessage(Lnet/minecraft/network/chat/Component;)V", at = @At("HEAD"), remap = false)
-    private void mcp$captureClientSystem(Component message, CallbackInfo ci) {
+    private void mcpCaptureClientSystem(Component message, CallbackInfo ci) {
         ChatCapture.append(message);
     }
 }

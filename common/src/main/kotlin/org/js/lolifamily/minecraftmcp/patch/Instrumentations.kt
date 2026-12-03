@@ -90,7 +90,6 @@ object Instrumentations {
     }
 
     /** For the compile classpath, where absence is survivable; [ensure] takes [bridge] itself, for the cause. */
-    @JvmStatic
     val bridgeJar: File? get() = bridge.getOrNull()
 
     /** Production fallback: extract the bridge jar embedded under mcp-bridge/ in our own mod jar. Fixed path,

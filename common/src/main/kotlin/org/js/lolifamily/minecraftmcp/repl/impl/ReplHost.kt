@@ -7,6 +7,7 @@ import org.js.lolifamily.minecraftmcp.exec.Capture
 import org.js.lolifamily.minecraftmcp.exec.GuardLane
 import org.js.lolifamily.minecraftmcp.exec.IterEval
 import org.js.lolifamily.minecraftmcp.exec.Outcome
+import org.js.lolifamily.minecraftmcp.exec.ScriptTimeoutError
 import org.js.lolifamily.minecraftmcp.platform.Services
 import org.js.lolifamily.minecraftmcp.repl.EvalRender
 import org.js.lolifamily.minecraftmcp.repl.MaskingClassLoader
@@ -49,22 +50,22 @@ object ReplHost {
      *  Regime — to the game loader, so exactly one Regime class can ever exist. */
     private fun isSplitRegime(): Boolean = masking?.regime() == MaskingClassLoader.Regime.SPLIT
 
-    @Volatile private var preloadResult: Boolean? = null   // idempotency latch for preload() (null == not run yet)
+    /** What a compiled snippet links against. */
+    internal val snippetLoader: ClassLoader get() = masking?.snippetParentLoader() ?: ReplHost::class.java.classLoader
+
+    @Volatile private var training: Boolean? = null   // doPreload's answer, and preload()'s latch (null == not run yet)
     private val preloadLock = Any()
 
-    /** Profile-guided preload of the compiler working set. Returns true on a TRAINING launch — preload skipped
-     *  entirely, so the compiler build loads exactly the true working set for [recordWorkingSet] to capture;
+    /** Profile-guided preload of the compiler working set. Settles [training]: true on a TRAINING launch — preload
+     *  skipped entirely, so the compiler build loads exactly the true working set for [recordWorkingSet] to capture;
      *  preloading first would make the working set indistinguishable from dead classes. Training is every
      *  launch with nothing to replay: no recorded list, a list stamped with another kotlin version, or
      *  `mcp.preload=false` — the only lever that retrains a list the stamp still calls current, for a classpath
      *  change the kotlin version cannot see. False only where a list really was preloaded. Idempotent. */
-    fun preload(): Boolean {
-        preloadResult?.let { return it }
+    fun preload() {
+        if (training != null) return
         synchronized(preloadLock) {
-            preloadResult?.let { return it }
-            val r = doPreload()
-            preloadResult = r
-            return r
+            if (training == null) training = doPreload()
         }
     }
 
@@ -90,8 +91,7 @@ object ReplHost {
             Constants.LOG.info("[mcp-repl/preload] list trained on kotlin {}, now {} — RETRAINING", trained, key)
             return true
         }
-        val names = ArrayList<String>(12000)
-        classlist.forEachLine { val s = it.trim(); if (s.isNotEmpty()) names.add(s) }
+        val names = classlist.readLines()
         if (names.isEmpty()) return true
         val loader = ReplHost::class.java.classLoader
         // Single dominant compiler jar (ZipFile-lock-bound) saturates ~4 threads; reserve 2 for the game and run
@@ -134,7 +134,7 @@ object ReplHost {
         try {
             // Not an IterEval => compile or eval failed (both return an Outcome rather than throw), so nothing
             // past the compiler got warmed. Silence there would read as success.
-            val r = execute(compile(src, cp, null, 0, { false }), src, Capture())
+            val r = execute(compile(src, cp, null, 0) { false }, src, Capture())
             if (r is IterEval) {
                 r.iterator.hasNext()
             } else {
@@ -147,10 +147,12 @@ object ReplHost {
         }
     }
 
-    /** Training-launch capture: write every kotlin / kotlin-compiler class the masking loader has defined (= the
-     *  true compiler working set, since a training launch runs with preload off) to [path], plus the kotlin
-     *  version stamp [doPreload] gates on. The set comes from [MaskingClassLoader.definedClassNames]. */
+    /** Training-launch capture, a no-op on any other launch: write every kotlin / kotlin-compiler class the masking
+     *  loader has defined (= the true compiler working set, since a training launch runs with preload off) to
+     *  [path], plus the kotlin version stamp [doPreload] gates on. The set comes from
+     *  [MaskingClassLoader.definedClassNames]. */
     fun recordWorkingSet(path: String) {
+        if (training != true) return
         try {
             val ml = masking
             if (ml == null) {
@@ -206,9 +208,8 @@ object ReplHost {
     internal fun execute(compiled: PlainEngine.Compiled, code: String, out: Capture): Any = when (compiled) {
         is PlainEngine.Compiled.Failed -> Outcome(renderFailure(compiled.reports, code), true)
         is PlainEngine.Compiled.Ok -> {
-            val loader = masking?.snippetParentLoader() ?: ReplHost::class.java.classLoader
             val value = try {
-                PlainEngine.execute(compiled, ScriptScope(out), loader)
+                PlainEngine.execute(compiled, ScriptScope(out), snippetLoader)
             } catch (t: Throwable) {
                 // The body runs in a constructor, so anything it throws arrives wrapped by reflection.
                 val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
@@ -218,19 +219,24 @@ object ReplHost {
                         cause,
                     )
                 }
-                // Rendered here, on the step's own thread: a timeout's frames are found nowhere else. Only the
-                // copy of `out` is deferred, as Outcome prescribes.
-                val report = "script threw:\n" + EvalRender.stack(cause)
-                return Outcome(true) { EvalRender.combine(out.take(), report) }
+                return scriptThrew(cause, out)
             }
             if (value is Iterator<*> && isBuilderIterator(value)) {
                 val errored = AtomicBoolean(false)
                 IterEval(guardIterator(value, out, errored), errored, value as? McpScope<*>)
             } else {
                 // Eager, unlike the drain below: `toString()` is caller code and a game object's reads game state,
-                // so it belongs on the thread that ran the eval. The cost is that a huge value spends that tick —
-                // unguarded, the timeout check being woven into script bytecode and never into ours.
-                val text = compiled.resultType?.let { ValueRender.line(it, value).toString() }.orEmpty()
+                // so it belongs on the thread that ran the eval. The cost is that a huge value spends that tick, and
+                // only the snippet's own code in it answers to the timeout: the check is woven into script bytecode
+                // and never into ours.
+                val text = try {
+                    compiled.resultType?.let { ValueRender.line(it, value).toString() }.orEmpty()
+                } catch (t: ScriptTimeoutError) {
+                    // The one throw ValueRender lets out: the watchdog stopping the snippet's own code mid-render, a
+                    // toString() of its. Ended here as a throw from the body is — past this point the bridge would
+                    // report it as a failure of its own, and Lane writes no timeout over an eval already in error.
+                    return scriptThrew(t, out)
+                }
                 Outcome(false) { EvalRender.combine(out.take(), text) }
             }
         }
@@ -296,4 +302,12 @@ object ReplHost {
         // the game's older stdlib — pin it to that API level so it can't reference APIs the game lacks.
         PlainEngine.warmUp(cpFiles, masking?.parentApiVersion())
     }
+}
+
+/** What a throw out of the snippet's own code ends the eval with, whether from its body or from a value's
+ *  `toString()`. Rendered here, on the step's own thread: a timeout's frames are found nowhere else. Only the copy
+ *  of `out` is deferred, as Outcome prescribes. Kept out of [ReplHost]: it touches no REPL state. */
+private fun scriptThrew(t: Throwable, out: Capture): Outcome {
+    val report = "script threw:\n" + EvalRender.stack(t)
+    return Outcome(true) { EvalRender.combine(out.take(), report) }
 }

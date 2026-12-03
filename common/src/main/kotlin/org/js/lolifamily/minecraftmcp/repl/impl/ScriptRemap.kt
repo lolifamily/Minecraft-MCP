@@ -4,6 +4,7 @@ import net.fabricmc.tinyremapper.IMappingProvider
 import net.fabricmc.tinyremapper.TinyUtils
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.repl.Mappings
+import org.js.lolifamily.minecraftmcp.repl.probing
 import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
@@ -146,7 +147,7 @@ private class FlatRemapper(
      *  along unchanged. */
     fun remap(input: Map<String, ByteArray>): Map<String, ByteArray> {
         // Collect this module's own classes first: `class X : Item(...)` is an owner whose supers decide how its
-        // members map, and it exists in no jar [supersOf] can reach.
+        // members map, and it is not defined yet, so [supersOf] cannot reach it.
         val own = HashMap<String, Array<String>>()
         for ((path, bytes) in input) {
             if (path.endsWith(".class")) ClassReader(bytes).let { own[it.className] = directSupers(it) }
@@ -238,21 +239,20 @@ private class FlatRemapper(
     private fun directSupers(cr: ClassReader): Array<String> =
         cr.superName?.let { arrayOf(it, *cr.interfaces) } ?: cr.interfaces
 
-    /** [name]'s direct supertypes, cached. Two sources: mc-symbols; and the game loader, which holds the only copy
-     *  of a mod / loader type that subclasses MC. A name neither answers has no known supers → empty. */
+    /** [name]'s direct supertypes, cached. Two sources: mc-symbols; and the JVM, through the loader a snippet links
+     *  against. [resolve] climbs only what linking that member loads anyway, and a jar is no substitute: a hybrid's
+     *  plugin jar says `EntityPlayer` where the runtime says `ServerPlayer`. A name neither answers → empty. */
     private fun supersOf(name: String): Array<String> = superCache.getOrPut(name) {
         symbols.read(name)?.let { return@getOrPut directSupers(ClassReader(it)) }
-        // runCatching because a miss is this function's normal answer, and a throw would abort the whole remap.
-        val b = runCatching {
-            ReplHost::class.java.classLoader.getResourceAsStream("$name.class")?.use { it.readBytes() }
-        }.getOrNull() ?: return@getOrPut none
-        // Game-loader bytes name their supers in the RUNTIME namespace, and only a named name matches a table
-        // row. A no-op on mixed-SRG / spigot, whose class names are already mojmap.
-        val supers = directSupers(ClassReader(b))
-        Mappings.current()?.let { m ->
-            for (i in supers.indices) supers[i] = m.reverseClassInternal(supers[i])
-        }
-        supers
+        // probing, not runCatching: a miss is this function's normal answer, but one from a JVM out of memory must not be
+        // cached — it would outlive the shortage. Thrown instead, it aborts this one remap and leaves nothing behind.
+        val c = probing { Class.forName(name.replace('/', '.'), false, ReplHost.snippetLoader) } ?: return@getOrPut none
+        // The JVM names supers in the RUNTIME namespace, and only a named name matches a table row. A no-op on
+        // mixed-SRG, whose class names are already mojmap.
+        val m = Mappings.current()
+        (listOfNotNull(c.superclass) + c.interfaces).map { s ->
+            s.name.replace('.', '/').let { m?.reverseClassInternal(it) ?: it }
+        }.toTypedArray()
     }
 
     /** owner + all ancestors, transitively; first table hit wins (see class note on why first==correct). */

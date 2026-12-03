@@ -118,7 +118,7 @@ internal object PaperCommandRunner {
             return "$NOTE failed: ${e.cause ?: e}"
         } catch (_: InterruptedException) {
             // Unreachable — nothing interrupts an mcp-http thread (see McpServer's pool). Kept so [run]'s
-            // never-throws contract holds literally, which McpServer relies on.
+            // never-throws contract holds literally.
             Thread.currentThread().interrupt()
             return "$NOTE interrupted"
         }

@@ -1,58 +1,40 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-import xyz.wagyourtail.unimined.api.UniminedExtension
 import javax.inject.Inject
 
-// Unimined 1.4.1 bundles ASM 9.7.1, which throws "Unsupported class file major version 69" when it merges the
-// Minecraft 26.1+ jar (Java 25). ASM is an unshaded transitive of Unimined, so apply Unimined via buildscript{}
-// here and FORCE ASM 9.11 on that same classpath — a plugins{}-DSL application can't override a plugin's own
-// transitive.
+// Unimined 1.4.2 bundles ASM 9.8, whose ceiling is class-file major 69 (Java 25) — exactly 26.1's own level, so the
+// first Minecraft on a newer Java would break its jar merge again with "Unsupported class file major version".
+// plugins{} resolves into this same script classpath, so the BOM lifts Unimined's ASM too.
+// Enforced: ASM minors are not mixable, and a plain platform() is only a floor one module can climb past alone.
+//
+// Unimined and this pin stay on this leaf's classpath. Classloaders are parent-first, so from the root's or buildSrc's
+// they would shadow Loom's own: tiny-remapper falls back to 0.8.7 and :fabric:remapJar dies on NoSuchMethodError.
 buildscript {
-    repositories {
-        gradlePluginPortal()
-        mavenCentral()
-        maven { url = uri("https://maven.wagyourtail.xyz/releases") }   // Unimined + its mapping library
-        maven { url = uri("https://maven.fabricmc.net/") }              // tiny-remapper, access-widener
-        maven { url = uri("https://maven.minecraftforge.net/") }        // binarypatcher
-    }
     dependencies {
-        classpath("xyz.wagyourtail.unimined:unimined:1.4.1")
-        // Shadow, for relocateAnalysisApi. Same version Kotlin builds compiler-embeddable with, so its relocator
-        // behaves identically on the jars we are matching. Here rather than on the buildSrc classpath: that one is
-        // shared by every subproject and documents its own conflict hazards.
-        classpath("com.gradleup.shadow:shadow-gradle-plugin:9.3.2")
-        classpath("org.ow2.asm:asm:9.11")
-        classpath("org.ow2.asm:asm-tree:9.11")
-        classpath("org.ow2.asm:asm-commons:9.11")
-        classpath("org.ow2.asm:asm-analysis:9.11")
-        classpath("org.ow2.asm:asm-util:9.11")
-    }
-    configurations.named("classpath") {
-        resolutionStrategy.force(
-            "org.ow2.asm:asm:9.11", "org.ow2.asm:asm-tree:9.11",
-            "org.ow2.asm:asm-commons:9.11", "org.ow2.asm:asm-analysis:9.11", "org.ow2.asm:asm-util:9.11",
-        )
+        classpath(enforcedPlatform("org.ow2.asm:asm-bom:9.11.1"))
     }
 }
 
+// common's MC provider is Unimined, not moddev: loader-neutral and spans legacy->26.x. common only needs plain mojmap
+// MC to compile the shared net.minecraft.* refs against; the loaders still reobf the injected common SOURCE against
+// their own runtime.
 plugins {
     id("multiloader-common")
-    id("org.jetbrains.kotlin.jvm")
-    id("org.jetbrains.dokka")
+    id("xyz.wagyourtail.unimined")
+    // apply false: relocateAnalysisApi wants Shadow's task class, not its plugin. Same version Kotlin builds
+    // compiler-embeddable with, so its relocator behaves identically on the jars we are matching. Here rather than on
+    // the buildSrc classpath: that one is shared by every subproject and documents its own conflict hazards.
+    id("com.gradleup.shadow") version "9.3.2" apply false
 }
-// common's MC provider is Unimined (applied here, from buildscript{} above — see the ASM note), not moddev:
-// loader-neutral and spans legacy->26.x. common only needs plain mojmap MC to compile the shared net.minecraft.*
-// refs against; the loaders still reobf the injected common SOURCE against their own runtime.
-apply(plugin = "xyz.wagyourtail.unimined")
 
 val mcpVersions = the<mcp.McpVersions>()
 
-// Deobfuscation flag, read from the active node's gradle.properties. 26.1+ ships an UNOBFUSCATED Minecraft jar
-// (readable mojmap names already), and there is NO net.minecraft:client-mappings artifact for it — so mojmap()
-// would 404. Obfuscated nodes still remap official→mojmap as before.
+// Deobfuscation flag, read from the active node's gradle.properties. 26.1+ ships an UNOBFUSCATED Minecraft jar —
+// readable mojmap names already, and no mappings or Parchment release to apply — which Unimined recognizes on its own,
+// taking the jar's `official` names as the dev namespace. Obfuscated nodes still remap official→mojmap as before.
 // `unobfuscated` is absent on obfuscated nodes -> flag() yields false.
 val unobf: Boolean = mcpVersions.flag("unobfuscated").get()
 val mcVersion: String = mc.versions.minecraft.get()
-configure<UniminedExtension> {
+unimined {
     minecraft {
         // Plain mojmap Minecraft for the active version, no mod-loader block (vanilla).
         version(mcVersion)
@@ -66,13 +48,23 @@ configure<UniminedExtension> {
                 mojmap()
                 parchment(mcpVersions.version("parchmentMinecraft").get(), mcpVersions.version("parchment").get())
             }
-        } else {
-            // Unimined 1.4.1's mojmap() predates unobf handling (it still calls mojmapIvy → 404s on
-            // client-mappings:26.1.2), so set the namespace explicitly.
-            mappings {
-                devNamespace("official")
-            }
         }
+    }
+}
+
+// The vanilla Minecraft :paper compiles common's injected source against. This is the build's ONLY Unimined setup: a
+// second one in :paper would race this one on the shared ~/.gradle/caches/unimined (it downloads and merges in place,
+// with no lock) as soon as projects configure in parallel. Exported as the very files Unimined puts on a classpath —
+// the merged jar, then the libraries resolved non-transitively — not as dependencies, which would pull the libraries
+// into the consumer's conflict resolution and change what its compilers see.
+val vanillaMinecraft = configurations.create("vanillaMinecraft") {
+    isCanBeResolved = false
+    isCanBeConsumed = true
+}
+// Unimined's own afterEvaluate, registered when the plugin applied, runs first and has wired both by now.
+afterEvaluate {
+    (configurations["minecraft"] + configurations["minecraftLibraries"]).forEach {
+        artifacts.add(vanillaMinecraft.name, it)
     }
 }
 
@@ -98,8 +90,8 @@ dokka {
         }
         // multiloader-common's byte-buddy pin: the two move together.
         externalDocumentationLinks.register("byte-buddy") {
-            url("https://javadoc.io/doc/net.bytebuddy/byte-buddy/1.18.14/")
-            packageListUrl("https://javadoc.io/static/net.bytebuddy/byte-buddy/1.18.14/package-list")
+            url("https://javadoc.io/doc/net.bytebuddy/byte-buddy/1.18.17/")
+            packageListUrl("https://javadoc.io/static/net.bytebuddy/byte-buddy/1.18.17/package-list")
         }
         // Fabric's fork, built on the same Mixin 0.8.7 common compiles against: upstream's own javadoc host no
         // longer answers, and org.spongepowered:mixin is not on Maven Central for javadoc.io to serve.

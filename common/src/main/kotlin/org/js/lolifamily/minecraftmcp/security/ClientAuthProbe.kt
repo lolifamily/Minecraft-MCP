@@ -38,7 +38,8 @@ object ClientAuthProbe {
      * A reflective probe resolved at most once. [get] answers null until [Mappings.namesResolvable]: before
      * that, every mojmap name is a guaranteed miss, and probing anyway burns 2-3 thrown exceptions per client
      * tick — for the whole session if the mapping load failed. A resolution FAILURE is cached as a re-throw;
-     * past that point the mapping table and the runtime classes are both fixed, so the miss is permanent.
+     * past that point the mapping table and the runtime classes are both fixed, so the miss is permanent — unless
+     * the JVM itself ran short, which says nothing about either, so that one is retried.
      *
      * The resolution is cached, never the answer — the caller re-invokes every tick, so an op level that reads
      * 0 for an instant right after connecting still self-heals.
@@ -53,6 +54,8 @@ object ClientAuthProbe {
             if (!Mappings.namesResolvable()) return null
             val p: (Any) -> Boolean = try {
                 build()
+            } catch (e: VirtualMachineError) {
+                throw e // not cached: observe denies this tick, and the next one builds again
             } catch (t: Throwable) {
                 { _: Any -> throw t } // re-throw the one we already have, don't build a new one per tick
             }

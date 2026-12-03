@@ -29,8 +29,8 @@ public interface Handler {
      *
      * @param key      the patch key that fired
      * @param self     the receiver of the patched method ({@code null} for static methods)
-     * @param args     the argument slots as they stand at exit, boxed — the body may have reassigned
-     *                 them, so these are not necessarily the values the method was called with
+     * @param args     the arguments as they reached this patch, boxed. A reassignment inside the body does
+     *                 not show here; a change to an argument object does
      * @param returned the return value, boxed; {@code null} for {@code void}, and meaningless when
      *                 {@code thrown} is non-null (a throwing method has no return value)
      * @param thrown   the exception leaving the method, or {@code null} on a normal return
@@ -62,7 +62,7 @@ public interface Handler {
      * @param key      the patch key that fired
      * @param sig      the patched method's signature; only its return type matters here
      * @param self     the receiver ({@code null} for static methods)
-     * @param args     the argument slots as they stand at exit, boxed
+     * @param args     the arguments as they reached this patch, boxed — see {@link #onExit}
      * @param returned the return value, boxed; {@code null} for {@code void} and meaningless when
      *                 {@code thrown} is non-null
      * @param thrown   the exception leaving the method, or {@code null} on a normal return. Assigning a
@@ -72,5 +72,17 @@ public interface Handler {
     default Object onModify(String key, MethodType sig, Object self, Object[] args,
                             Object returned, Throwable thrown) {
         return returned;
+    }
+
+    /**
+     * A phase method threw past this handler's own guard, and {@link PatchBridge} caught it. This is the only
+     * report such a failure gets: the bridge sits on the bootstrap loader, out of reach of the game's logger,
+     * so it hands the failure back to the side that can keep it.
+     *
+     * <p>Nothing guards this call, so a throw from here reaches the patched method. Keep it to what cannot fail.
+     *
+     * @param t what the phase method threw
+     */
+    default void failed(Throwable t) {
     }
 }

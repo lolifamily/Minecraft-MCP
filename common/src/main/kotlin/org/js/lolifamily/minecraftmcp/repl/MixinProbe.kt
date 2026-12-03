@@ -69,7 +69,7 @@ object MixinProbe {
 
     /** [name]'s own declarations, read straight off its class file. No Mixin involved: this is asked about an
      *  added INTERFACE, which is an ordinary classpath class. Null when it cannot be read. */
-    fun declarationsOf(name: String): Decls? = runCatching {
+    fun declarationsOf(name: String): Decls? = probing {
         Constants.MC_LOADER.getResourceAsStream(name.replace('.', '/') + ".class")?.use { input ->
             val node = ClassNode()
             ClassReader(input.readBytes()).accept(node, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
@@ -79,22 +79,28 @@ object MixinProbe {
                 node.fields.map { Member(it.name, it.desc, it.access) },
             )
         }
-    }.getOrNull()
+    }
 
     // ---- derivation ---------------------------------------------------------------------------
 
     private fun derive(): Map<String, Decls> {
         if (!enabled) return emptyMap()
-        // Absent by platform rather than by breakage — no Mixin at all. Stay quiet.
-        val processor = runCatching {
-            val env = Class.forName("org.spongepowered.asm.mixin.MixinEnvironment", false, Constants.GAME_LOADER)
-            field(env.getMethod("getActiveTransformer").invoke(env.getMethod("getCurrentEnvironment").invoke(null)), "processor")
-        }.getOrNull() ?: return emptyMap()
+        // Absent by platform rather than by breakage — no Mixin at all. Stay quiet, for this class alone: every read past
+        // it is Mixin's internals, and those are the next block's to report.
+        val env = probing { Class.forName("org.spongepowered.asm.mixin.MixinEnvironment", false, Constants.GAME_LOADER) }
+            ?: return emptyMap()
         // Past here Mixin IS present, so a failure means its internals moved. Report it: the alternative is
         // shipping a compile classpath that silently lacks declarations the runtime has.
-        return runCatching { collect(processor) }
-            .onFailure { Constants.LOG.warn("[mcp-aw/mixin] Mixin internals unreadable, declaration overlay off: {}", "$it") }
-            .getOrDefault(emptyMap())
+        return runCatching {
+            // Null until a MixinTransformer registers itself: on the classpath but never started, Mixin applied nothing.
+            val transformer = env.getMethod("getActiveTransformer").invoke(env.getMethod("getCurrentEnvironment").invoke(null))
+                ?: return emptyMap()
+            collect(field(transformer, "processor"))
+        }.getOrElse {
+            // No placeholder: Log4j formats a throwable that fills one into the text, and attaches no stack.
+            Constants.LOG.warn("[mcp-aw/mixin] Mixin internals unreadable, declaration overlay off", it)
+            emptyMap()
+        }
     }
 
     private fun collect(processor: Any): Map<String, Decls> {

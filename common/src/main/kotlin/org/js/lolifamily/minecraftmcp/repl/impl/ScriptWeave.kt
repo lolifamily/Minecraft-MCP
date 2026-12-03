@@ -5,7 +5,9 @@ import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.exec.GuardLane
 import org.js.lolifamily.minecraftmcp.repl.AccessBridge
 import org.js.lolifamily.minecraftmcp.repl.NamespaceProbe
+import org.js.lolifamily.minecraftmcp.repl.PluginBridge
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
+import org.js.lolifamily.minecraftmcp.repl.probing
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.ClassWriter
@@ -16,8 +18,8 @@ import org.objectweb.asm.Label
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
-import org.objectweb.asm.tree.ClassNode
 import java.io.File
+import java.lang.reflect.Modifier
 
 /** Build the stock scripting classloader over our (instrumented, maybe-remapped) bytes, so it keeps the
  *  SAME class + resource semantics as the stock scripting loader — only the bytes differ.
@@ -30,11 +32,11 @@ import java.io.File
 internal fun compiledScriptClassLoader(parent: ClassLoader?, files: Map<String, ByteArray>): ClassLoader {
     val loader: ClassLoader = try {
         CompiledScriptClassLoader(parent, files)
-    } catch (t: Throwable) {
+    } catch (e: LinkageError) {
         Constants.LOG.warn(
             "[mcp-guard] stock CompiledScriptClassLoader unavailable ({}); minimal loader — " +
                 "reflection over script-defined types may degrade",
-            "$t",
+            "$e",
         )
         object : ClassLoader(parent) {
             override fun findClass(name: String): Class<*> {
@@ -93,7 +95,7 @@ internal fun weaveClasses(
             val cp = classpath.filter { it.absoluteFile == symbolFile }
             // Never falls back to the full cp: an empty reference classpath remaps SILENTLY WRONG — with no
             // hierarchy an override stops resolving to its ancestor's mapping row — so this is a broken
-            // invariant, not a case to degrade through. ReplBridge prepended exactly this jar.
+            // invariant, not a case to degrade through. ReplJars prepended exactly this jar.
             check(cp.isNotEmpty()) { "remap bundle symbol jar is not on the compile classpath: $symbolFile" }
             files = remapModule(files, bundle.mappings.toString(), cp, "named", toNs)
         }
@@ -585,27 +587,23 @@ internal class AccessWideningVisitor(
          */
         fun inaccessible(internalName: String): Boolean = publicity.getOrPut(internalName) {
             try {
-                Constants.MC_LOADER.getResourceAsStream("$internalName.class")?.use {
-                    (ClassReader(it.readBytes()).access and Opcodes.ACC_PUBLIC) == 0
-                } ?: false
-            } catch (_: Throwable) {
+                PluginBridge.classFile(internalName)?.let { (ClassReader(it).access and Opcodes.ACC_PUBLIC) == 0 } ?: false
+            } catch (_: Exception) {
                 false
             }
         }
 
         /**
-         * True if [owner]'s constructor [desc] is not public. Read like [inaccessible], with the same default —
-         * anything unreadable counts as public — but not cached: unlike a type, which every descriptor names again,
-         * it is asked only about the constructors a snippet calls, and those are few and seldom repeated.
+         * True if [owner]'s constructor [desc] is not public, asked of the class as it runs: [desc] is remapped by now,
+         * and a hybrid's plugin jar is not. Loading is no extra cost here, unlike in [inaccessible]: the call being
+         * woven needs [owner] anyway. Anything that will not load counts as public — whatever it throws, since loading
+         * runs the host's transformers — and nothing is cached: unlike a type, which every descriptor names again, it is
+         * asked only about the constructors a snippet calls, and those are few and seldom repeated.
          */
-        fun closedInit(owner: String, desc: String): Boolean = try {
-            Constants.MC_LOADER.getResourceAsStream("$owner.class")?.use { s ->
-                val node = ClassNode().also { ClassReader(s.readBytes()).accept(it, DECLARATIONS_ONLY) }
-                node.methods.any { it.name == "<init>" && it.desc == desc && (it.access and Opcodes.ACC_PUBLIC) == 0 }
-            } ?: false
-        } catch (_: Throwable) {
-            false
-        }
+        fun closedInit(owner: String, desc: String): Boolean = probing {
+            Class.forName(owner.replace('/', '.'), false, ReplHost.snippetLoader).declaredConstructors
+                .any { Type.getConstructorDescriptor(it) == desc && !Modifier.isPublic(it.modifiers) }
+        } ?: false
 
         /**
          * Erase one type descriptor to `Object` when a snippet cannot name its class. An array erases its

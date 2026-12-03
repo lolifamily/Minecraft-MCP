@@ -35,7 +35,6 @@ object ModJarCollector {
      * The dirs [DEV_CLASSES] names, packed into one jar every launch — a directory has no container to stamp.
      * User space, so it shards like an installed mod. Null when it names none, which also drops the last jar.
      */
-    @JvmStatic
     fun devClasses(): File? {
         val jar = Services.PLATFORM.cacheDir.resolve("dev-classes.jar").toFile()
         val named = Props.str(DEV_CLASSES).orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }.map { File(it.trim()) }
@@ -58,7 +57,6 @@ object ModJarCollector {
     }
 
     /** Real backing jars / repacked class jars for every loaded mod (+ nested), deduped by absolute path. */
-    @JvmStatic
     fun collect(): List<File> {
         val out = LinkedHashSet<File>()
         val old = ModJarCache.readStamps()
@@ -95,11 +93,7 @@ object ModJarCollector {
      * compile classpath is in the namespace the runtime uses.
      */
     private fun addKiltMods(out: MutableSet<File>) {
-        val kilt = try {
-            Class.forName("xyz.bluspring.kilt.Kilt", false, Constants.GAME_LOADER)
-        } catch (_: Throwable) {
-            return // not running under Kilt
-        }
+        val kilt = probing { Class.forName("xyz.bluspring.kilt.Kilt", false, Constants.GAME_LOADER) } ?: return // not running under Kilt
         try {
             val companion = kilt.getField("Companion").get(null)
             val loader = companion.javaClass.getMethod("getLoader").invoke(companion) // KiltLoader
@@ -131,9 +125,9 @@ object ModJarCollector {
         val out = ArrayList<ModCode>()
         for (rm in resolvedModules()) {
             val uri = rm.reference().location().orElse(null) ?: continue
-            if ("jrt".equals(uri.scheme, ignoreCase = true)) continue
+            if (uri.scheme == "jrt") continue
             if (JarLocator.toJarFile(uri) != null) continue
-            val root = try { Paths.get(uri) } catch (_: Throwable) { continue }
+            val root = try { Paths.get(uri) } catch (_: RuntimeException) { continue }
             if (!seenFs.add(root.fileSystem)) continue
             val d = rm.reference().descriptor()
             out.add(ModCode(root, listOf(ModId(d.name(), d.rawVersion().getOrNull().orEmpty()))))
@@ -162,10 +156,8 @@ object ModJarCollector {
         // `jij:` provider breaks Path.toFile()'s contract and returns File("") rather than throwing, and
         // File("").exists() is true — it resolves to the cwd. Ask the invariant instead of catching a symptom.
         if (root.fileSystem == FileSystems.getDefault()) {
-            try {
-                val f = root.toFile()
-                if (f.exists()) { out.add(f.absoluteFile); CodeOrigin.mark(f, id); return true }
-            } catch (_: Throwable) { /* unresolvable — fall through */ }
+            val f = root.toFile()
+            if (f.exists()) { out.add(f.absoluteFile); CodeOrigin.mark(f, id); return true }
         }
         // 2) backing real jar recovered from the root URI. Through JarLocator, never a local parse: a union URI
         // carries no `file:` (makeKey strips the scheme and appends a per-launch `#<n>`), so a `file:`-keyed

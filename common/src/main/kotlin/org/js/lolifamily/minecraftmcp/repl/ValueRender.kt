@@ -1,5 +1,6 @@
 package org.js.lolifamily.minecraftmcp.repl
 
+import org.js.lolifamily.minecraftmcp.exec.ScriptTimeoutError
 import org.js.lolifamily.minecraftmcp.repl.scope.McpScope
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -56,11 +57,11 @@ internal object ValueRender {
     }
 
     /** The builder, not a String: the head is already in it when the payload lands, so it costs no copy of its
-     *  own. Both callers consume it at once — one `toString()`, one `append`. */
+     *  own. Both callers consume it at once — one `toString()`, one `append`. Of what a value's own code throws,
+     *  only the watchdog's [ScriptTimeoutError] gets out — see [threw]. */
     fun line(type: String, value: Any?): StringBuilder {
         val sb = StringBuilder("=> ").append(type).append(" = ")
-        if (value == null) return sb.append("null")
-        Sink(sb).render(value)
+        Sink(sb).element(value)
         return sb
     }
 
@@ -71,17 +72,6 @@ internal object ValueRender {
         /** The containers between the root and the current element, by IDENTITY: `equals`/`hashCode` are caller
          *  code that recurses over the structure being walked, so equality would blow the stack this protects. */
         private val chain: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
-
-        /** Append [v]'s rendering, containing whatever its `toString()` throws. */
-        fun render(v: Any) {
-            val mark = sb.length
-            try {
-                shape(v)
-            } catch (t: Throwable) {
-                sb.setLength(mark)
-                sb.append(threw(v, t))
-            }
-        }
 
         /**
          * Append [v]'s rendering — a repair, or its own `toString()` — and answer whether it was a repair.
@@ -194,7 +184,9 @@ internal object ValueRender {
             repaired
         }
 
-        private fun element(e: Any?): Boolean {
+        /** Append [e]'s rendering and answer whether it was a repair. The one door for every value — [line]'s own
+         *  included, the chain being empty there and the answer unread — so a throw is contained in one place. */
+        fun element(e: Any?): Boolean {
             if (e == null) {
                 sb.append("null")
                 return false
@@ -208,6 +200,8 @@ internal object ValueRender {
             val mark = sb.length
             return try {
                 shape(e)
+            } catch (t: ScriptTimeoutError) {
+                throw t   // the watchdog ending the eval, not this element failing — see threw
             } catch (t: Throwable) {
                 // Roll back first: a throw is the one thing that leaves half a subtree behind. A caught
                 // toString() IS a repair — count it as none and a container above falls back to its own
@@ -219,8 +213,15 @@ internal object ValueRender {
         }
     }
 
-    /** `toString()` is caller code and may throw; a value that cannot render must not fail the eval that made it.
-     *  Per ELEMENT so one bad entry costs its slot, not the line — [Sink.render] backstops what walking can't reach. */
+    /**
+     * `toString()` is caller code and may throw; a value that cannot render must not fail the eval that made it.
+     * Per ELEMENT so one bad entry costs its slot, not the line.
+     *
+     * Never a [ScriptTimeoutError]: that is the watchdog ending the eval, not a value failing to render. A snippet's
+     * own catch handlers re-throw it on entry, and these frames carry no such guard — contained here, it would leave
+     * the walk running on past the kill, every snippet element after it throwing again on entry and costing a slot
+     * of its own, on a tick already over budget.
+     */
     private fun threw(v: Any, t: Throwable): String =
         "<${v.javaClass.name}.toString() threw ${t.javaClass.name}: ${runCatching { t.message }.getOrNull()}>"
 

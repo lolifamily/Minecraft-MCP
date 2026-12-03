@@ -1,6 +1,6 @@
 package org.js.lolifamily.minecraftmcp.patch
 
-import org.js.lolifamily.minecraftmcp.Constants
+import org.js.lolifamily.minecraftmcp.repl.PluginBridge
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.Label
@@ -35,9 +35,8 @@ internal object LineTable {
         val seen = HashSet<String>()
         val overloaded = HashSet<String>()
         try {
-            val bytes = Constants.MC_LOADER.getResourceAsStream("$internalOwner.class")?.use { it.readBytes() }
             // NOT SKIP_CODE: the line table lives inside the code attribute. SKIP_FRAMES drops only StackMapTable.
-            ClassReader(bytes ?: return out).accept(
+            ClassReader(PluginBridge.classFile(internalOwner) ?: return out).accept(
                 object : ClassVisitor(Opcodes.ASM9) {
                     override fun visitMethod(acc: Int, name: String, desc: String, sig: String?, ex: Array<String>?): MethodVisitor? {
                         if (acc and (Opcodes.ACC_SYNTHETIC or Opcodes.ACC_BRIDGE) != 0) return null
@@ -49,7 +48,7 @@ internal object LineTable {
                 },
                 ClassReader.SKIP_FRAMES,
             )
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             out.clear()
         }
         // A lone name is settled by the caller's agreement tier, so it is never asked about here.

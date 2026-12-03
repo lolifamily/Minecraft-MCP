@@ -6,6 +6,7 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
@@ -16,18 +17,18 @@ import kotlin.math.sqrt
  * Captures the game's framebuffer for the `take_screenshot` tool.
  *
  * The render thread's whole contribution is one pixel-array copy; scaling and encoding run on the calling
- * (HTTP) thread, so a screenshot costs the game a texture readback and nothing else. The hop over is
- * vanilla's own `Minecraft#execute` rather than a lane — there is no tick affinity to respect here, just a
- * thread requirement.
+ * (HTTP) thread, so a screenshot costs the game a texture readback and nothing else. The hop over is [pending],
+ * not vanilla's own `Minecraft#execute`: a disconnect clears that queue (`dropAllTasks`), and a request dropped
+ * there leaves its caller waiting for good. A screenshot only reads, so a world being left does not concern it.
  *
  * JPEG at a fixed size and quality, with nothing exposed to the caller: both are questions only whoever
  * consumes the image can answer, and that is a model with no idea what resolution it can actually see. The
  * cost of getting them wrong is ours, so the numbers are ours.
  *
- * Loads only when the client path is actually taken, so it never touches client classes on a dedicated
- * server. `Minecraft.getInstance()` is non-null from mod init on, but half-built until its constructor
- * returns — the `execute` hop is what makes that safe, not `Lanes.RENDER.isReady`, which is a physical-side
- * constant and would not catch a render-state read placed ahead of it.
+ * Loaded on the client only — by the render heartbeat and by the client path — so it never touches client
+ * classes on a dedicated server. `Minecraft.getInstance()` is non-null from mod init on, but half-built until its
+ * constructor returns — the hop onto the render thread is what makes that safe, not `Lanes.RENDER.isReady`, which
+ * is a physical-side constant and would not catch a render-state read placed ahead of it.
  */
 internal object ScreenshotRunner {
 
@@ -45,13 +46,26 @@ internal object ScreenshotRunner {
      *  whole-image accessor 1.18.2 has; every replacement arrived later than the versions we target. */
     private class Raw(val pixels: IntArray, val width: Int, val height: Int)
 
+    /** Requests waiting for the next frame; only [drain] takes them, and nothing clears them. */
+    private val pending = ConcurrentLinkedQueue<Runnable>()
+
+    /**
+     * Take the requests queued since the last frame. Called by the render heartbeat (`MixinMinecraft`) at every
+     * `runTick`, `renderLevel` or not — which is every frame vanilla's own screenshot key is handled in, on every
+     * version we target. Never throws: each request answers its own future.
+     */
+    @JvmStatic
+    fun drain() {
+        generateSequence { pending.poll() }.forEach(Runnable::run)
+    }
+
     /**
      * Take a screenshot and encode it. Blocks until the image lands.
      *
-     * No timeout, matching `execute_code` on the same lane: the render thread has no terminal boundary short
-     * of JVM exit, so a wait that never ends means a game that has already stopped — and the HTTP pool's
-     * threads are daemons. A timeout would only misfire on the honest slow cases, where frames are seconds
-     * apart because the world is loading.
+     * No timeout: [pending] is taken every frame and nothing clears it, and from 1.21.5 the readback arrives through
+     * a GPU fence queue that nothing clears either. So a wait that never ends means a render loop that stopped — a
+     * game that has already stopped — and the HTTP pool's threads are daemons. A timeout would only misfire on the
+     * honest slow cases, where frames are seconds apart because the world is loading.
      *
      * @return the encoded image, or null if this runtime exposes no usable `takeScreenshot` or has no render
      *         target yet.
@@ -60,24 +74,26 @@ internal object ScreenshotRunner {
     fun grab(): ByteArray? {
         val future = CompletableFuture<Raw?>()
         val mc = Minecraft.getInstance()
-        mc.execute {
-            try {
-                val issued = ScreenshotCompat.request(mc) { image ->
-                    // Nothing may escape this block: from 1.21.5 it runs inside a vanilla fenced task, where a
-                    // throwable would land in the game loop instead of on the caller.
-                    try {
-                        future.complete(Raw(image.makePixelArray(), image.width, image.height))
-                    } catch (t: Throwable) {
-                        future.completeExceptionally(t)
-                    } finally {
-                        image.close()
+        pending.add(
+            Runnable {
+                try {
+                    val issued = ScreenshotCompat.request(mc) { image ->
+                        // Nothing may escape this block: from 1.21.5 it runs inside a vanilla fenced task, where a
+                        // throwable would land in the game loop instead of on the caller.
+                        try {
+                            future.complete(Raw(image.makePixelArray(), image.width, image.height))
+                        } catch (t: Throwable) {
+                            future.completeExceptionally(t)
+                        } finally {
+                            image.close()
+                        }
                     }
+                    if (!issued) future.complete(null)
+                } catch (t: Throwable) {
+                    future.completeExceptionally(t)
                 }
-                if (!issued) future.complete(null)
-            } catch (t: Throwable) {
-                future.completeExceptionally(t)
-            }
-        }
+            },
+        )
 
         val raw = future.get() ?: return null
         return encode(raw)

@@ -13,7 +13,6 @@ import java.net.URLClassLoader
 object PluginJarCollector {
 
     /** Plugin + library + jar-in-jar jars, deduped by absolute path. Empty wherever there are no plugins. */
-    @JvmStatic
     fun collect(): List<File> {
         val out = LinkedHashSet<File>()
         // null on a mod host — the loaders below are the only source there. See IPlatformHelper.
@@ -35,6 +34,7 @@ object PluginJarCollector {
         // Null id: the host records the plugin's own name as it enumerates (see PaperPlatformHelper), and a
         // null here never overwrites that — the libraries behind it have no name to record at all.
         out.forEach { CodeOrigin.mark(it, null) }
+        CodeOrigin.pluginSide.addAll(out)
         return ArrayList(out)
     }
 

@@ -26,9 +26,11 @@ configurations.create("mcpKotlin") {
     isCanBeConsumed = false
     isCanBeResolved = true
     // tiny-remapper's transitive ASM (9.9.1) caps at class-file major 69, past which every REPL bytecode pass
-    // degrades silently. All three that survive the asm-util exclude: ASM minors are not mixable.
+    // degrades silently. All three that survive the asm-util exclude: ASM minors are not mixable. mapping-io is the
+    // same transitive at 0.7.1, lifted to what multiloader-common compiles against so the two cannot drift.
     resolutionStrategy.force(
-        "org.ow2.asm:asm:9.11", "org.ow2.asm:asm-tree:9.11", "org.ow2.asm:asm-commons:9.11",
+        "org.ow2.asm:asm:9.11.1", "org.ow2.asm:asm-tree:9.11.1", "org.ow2.asm:asm-commons:9.11.1",
+        "net.fabricmc:mapping-io:0.9.2",
     )
     // Substitution rather than exclude-plus-add: the two carry different group ids, so Gradle would stage both
     // and leave load order to pick a winner.
@@ -78,10 +80,10 @@ dependencies {
     // embeddable's relocated com.intellij xmlb is @Serializable against UNRELOCATED kotlinx.serialization, which
     // Kotlin's own relocation leaves alone and embeddable never bundles — without it the Analysis API cannot read
     // its own plugin descriptors. json, not core: xmlb uses Json directly, core rides along.
-    "mcpKotlin"("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.11.0")
+    "mcpKotlin"("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.12.0")
     // The Analysis API's cache layer links against caffeine; no -for-ide jar carries one. Both raw-named: neither
     // belongs in relocateAnalysisApi.
-    "mcpKotlin"("com.github.ben-manes.caffeine:caffeine:3.3.0")
+    "mcpKotlin"("com.github.ben-manes.caffeine:caffeine:3.3.1")
 }
 
 tasks.named<JavaCompile>("compileJava") {
@@ -89,13 +91,10 @@ tasks.named<JavaCompile>("compileJava") {
     source(configurations["commonJava"])
 }
 
-// Inject common's Kotlin source into this loader's compileKotlin. Guarded by plugins.withId so the convention
-// stays applicable to a Kotlin-free loader.
-plugins.withId("org.jetbrains.kotlin.jvm") {
-    tasks.named<KotlinCompile>("compileKotlin") {
-        dependsOn(configurations["commonKotlin"])
-        source(configurations["commonKotlin"])
-    }
+// Inject common's Kotlin source into this loader's compileKotlin.
+tasks.named<KotlinCompile>("compileKotlin") {
+    dependsOn(configurations["commonKotlin"])
+    source(configurations["commonKotlin"])
 }
 
 tasks.named<ProcessResources>("processResources") {
@@ -103,12 +102,6 @@ tasks.named<ProcessResources>("processResources") {
     from(configurations["commonResources"])
     // Mod-list logo, ${mod_id}.png in the metadata. At the jar root: Forge 1.18's getRootResource throws on any '/'.
     from(layout.settingsDirectory.file("branding/icon.png")) { rename("icon.png", "$modId.png") }
-}
-
-// Inert while Dokka is applied (multiloader-common disables javadoc); fallback for a Dokka-free loader.
-tasks.named<Javadoc>("javadoc") {
-    dependsOn(configurations["commonJava"])
-    source(configurations["commonJava"])
 }
 
 tasks.named<Jar>("sourcesJar") {

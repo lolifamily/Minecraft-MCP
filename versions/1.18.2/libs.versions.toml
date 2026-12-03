@@ -10,3 +10,7 @@ parchmentMinecraft = "1.18.2"
 # against a literal major.minor list, so "1.18.2" would be rejected and the plugin would not load at all.
 paperApi = "1.18.2-R0.1-SNAPSHOT"
 paperApiLevel = "1.18"
+
+[plugins]
+# Obfuscated node: the remapping Loom entry point. The id IS the per-node fact, so it lives with the node.
+fabricLoom = "net.fabricmc.fabric-loom-remap:1.19-SNAPSHOT"

@@ -27,6 +27,10 @@ class PaperPlatformHelper : IPlatformHelper {
     override val isDedicatedServer: Boolean
         get() = true
 
+    /** The cwd by definition: Paper keeps no server directory, and MC's own `getServerDirectory()` is this same `Path.of("")`. */
+    override val gameDir: Path
+        get() = Path.of("")
+
     override val cacheDir: Path
         get() = self.dataFolder.toPath().resolve(Constants.CACHE_DIR_NAME)
 

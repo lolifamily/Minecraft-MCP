@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: chmod +x gradlew
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 25 # java_version in gradle.properties
@@ -63,7 +63,7 @@ jobs:
       # its own entry; cache-read-only defaults to "default branch writes only" and
       # cache-cleanup to on-success. A hand-rolled actions/cache on ~/.gradle would defeat the
       # per-artifact deduplication that stores the shared dependency set once.
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       # Jars are named <mod_id>-<module>-<mc>-<version>[-classifier].jar (see archivesName in
       # multiloader-common). The node-dependent bits come from the same files the build reads.
@@ -98,11 +98,14 @@ jobs:
       # archive:false uploads the jar verbatim instead of zipping it. It takes exactly one
       # file and ignores `name` — the artifact is named after the jar. :common and :bridge are
       # not shipped: common's sources and classes are folded into every loader jar.
+      # Only the main jars expire early: they are nearly all of the Actions storage, and a
+      # tag's jars live on as release assets.
       - name: fabric jar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: fabric/build/libs/minecraft_mcp-fabric-${{ env.TAG }}.jar
           archive: false
+          retention-days: 7
       - name: fabric sources
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -119,6 +122,7 @@ jobs:
         with:
           path: forge/build/libs/minecraft_mcp-forge-${{ env.TAG }}${{ env.SRG }}.jar
           archive: false
+          retention-days: 7
       - name: forge sources
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -136,6 +140,7 @@ jobs:
         with:
           path: neoforge/build/libs/minecraft_mcp-neoforge-${{ env.TAG }}.jar
           archive: false
+          retention-days: 7
       - name: neoforge sources
         if: env.NEOFORGE
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -154,6 +159,7 @@ jobs:
         with:
           path: paper/build/libs/minecraft_mcp-paper-${{ env.TAG }}.jar
           archive: false
+          retention-days: 7
       - name: paper sources
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

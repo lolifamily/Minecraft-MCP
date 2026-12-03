@@ -14,14 +14,10 @@ import org.js.lolifamily.minecraftmcp.AtomicFiles
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
 import org.js.lolifamily.minecraftmcp.repl.RemapCache
 import org.js.lolifamily.minecraftmcp.repl.ReplBridge
-import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
-import org.objectweb.asm.Handle
-import org.objectweb.asm.Label
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
-import org.objectweb.asm.TypePath
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -238,7 +234,7 @@ object RemapCacheBuilder {
      *
      * [symJar] is body-stripped ([BodyStripper]), so its constant pool holds only signature references — a raw
      * `CONSTANT_Class` scan therefore equals the signature closure, with NO `ClassVisitor`, no descriptor parsing
-     * and no member walk. [ReplBridge] probes each name on the game loader to recover MC's API-dependency jars
+     * and no member walk. `ReplJars` probes each name on the game loader to recover MC's API-dependency jars
      * (DFU/Brigadier/JOML/authlib/fastutil/...) that a production runtime's classpath enumeration misses. The
      * list is a superset of what a dedicated server needs (the symbol jar is client-mappings-derived):
      * client-only entries just fail to resolve there and are skipped. Published atomically so a half-written
@@ -412,45 +408,17 @@ private class BodyStripper(next: ClassVisitor) : ClassVisitor(Opcodes.ASM9, next
         signature: String?,
         exceptions: Array<out String>?,
     ): MethodVisitor? {
-        val mv = super.visitMethod(access, name, descriptor, signature, exceptions) ?: return null
-        if (access and (Opcodes.ACC_ABSTRACT or Opcodes.ACC_NATIVE) != 0) return mv
-        return object : MethodVisitor(Opcodes.ASM9, mv) {
-            override fun visitCode() {            // emit the entire stub body, then swallow every original body event
-                super.visitCode()
-                super.visitInsn(Opcodes.ACONST_NULL)
-                super.visitInsn(Opcodes.ATHROW)
-                super.visitMaxs(1, 0)
+        val out = super.visitMethod(access, name, descriptor, signature, exceptions) ?: return null
+        if (access and (Opcodes.ACC_ABSTRACT or Opcodes.ACC_NATIVE) != 0) return out
+        return object : MethodVisitor(Opcodes.ASM9, out) {
+            override fun visitCode() {
+                out.visitCode()
+                out.visitInsn(Opcodes.ACONST_NULL)
+                out.visitInsn(Opcodes.ATHROW)
+                out.visitMaxs(1, 0)
+                mv = null                                // stub emitted: the base class drops every original body event
             }
-            override fun visitFrame(t: Int, nl: Int, l: Array<out Any>?, ns: Int, s: Array<out Any>?) {}
-            override fun visitInsn(opcode: Int) {}
-            override fun visitIntInsn(opcode: Int, operand: Int) {}
-            override fun visitVarInsn(opcode: Int, v: Int) {}
-            override fun visitTypeInsn(opcode: Int, type: String?) {}
-            override fun visitFieldInsn(opcode: Int, owner: String?, n: String?, d: String?) {}
-            override fun visitMethodInsn(opcode: Int, owner: String?, n: String?, d: String?, itf: Boolean) {}
-            override fun visitInvokeDynamicInsn(n: String?, d: String?, bsm: Handle?, vararg bsmArgs: Any?) {}
-            override fun visitJumpInsn(opcode: Int, label: Label?) {}
-            override fun visitLabel(label: Label?) {}
-            override fun visitLdcInsn(value: Any?) {}
-            override fun visitIincInsn(v: Int, inc: Int) {}
-            override fun visitTableSwitchInsn(min: Int, max: Int, dflt: Label?, vararg labels: Label?) {}
-            override fun visitLookupSwitchInsn(dflt: Label?, keys: IntArray?, labels: Array<out Label>?) {}
-            override fun visitMultiANewArrayInsn(d: String?, dims: Int) {}
-            override fun visitTryCatchBlock(s: Label?, e: Label?, h: Label?, type: String?) {}
-            override fun visitLocalVariable(n: String?, d: String?, sig: String?, s: Label?, e: Label?, i: Int) {}
-            override fun visitLineNumber(line: Int, s: Label?) {}
-            override fun visitMaxs(maxStack: Int, maxLocals: Int) {}
-            override fun visitInsnAnnotation(tr: Int, tp: TypePath?, d: String?, vis: Boolean): AnnotationVisitor? = null
-            override fun visitTryCatchAnnotation(tr: Int, tp: TypePath?, d: String?, vis: Boolean): AnnotationVisitor? = null
-            override fun visitLocalVariableAnnotation(
-                tr: Int,
-                tp: TypePath?,
-                st: Array<out Label>?,
-                en: Array<out Label>?,
-                idx: IntArray?,
-                d: String?,
-                vis: Boolean,
-            ): AnnotationVisitor? = null
+            override fun visitEnd() = out.visitEnd()     // the one event after the body
         }
     }
 }

@@ -4,8 +4,10 @@ import org.jetbrains.kotlin.config.LanguageVersion
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.Props
 import org.js.lolifamily.minecraftmcp.platform.Services
+import org.js.lolifamily.minecraftmcp.repl.CodeOrigin
 import org.js.lolifamily.minecraftmcp.repl.MixinProbe
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
+import org.js.lolifamily.minecraftmcp.repl.probing
 import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
@@ -66,17 +68,30 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
         // working cache and a pass that never ran look identical in the log.
         Constants.LOG.info("[mcp-aw] {} shard(s) reused, nothing rebuilt", shards.size)
         // The switch is in no stamp: off, a jar a launch with it on left behind is not reused.
-        return listOfNotNull(mixinOverlay.takeIf { it.isFile && MixinProbe.enabled }) + shardPlan.out.values + files
+        return buildList {
+            addAll(listOfNotNull(mixinOverlay.takeIf { it.isFile && MixinProbe.enabled }))
+            addAll(shardPlan.out.values)
+            addAll(files)
+        }
     }
 
     // Past the hit check: a hit must not pay for parsing the mappings.
-    val rename = classRename()
+    val bundle = RemapBundle.current()
+    val rename = classRename(bundle?.mappings)
+    val forPlugins = classRename(bundle?.pluginMappings) ?: rename
     // Namespace is a property of each ENTRY. mc-symbols.jar is already mojmap — the artifact generated FROM
     // these mappings — so renaming it again mistranslates the names that exist in BOTH namespaces meaning
-    // different classes (Registry, Fluid, MobEffect, WorldData, ...). Every other jar spells MC the runtime
-    // way and does need it. Asked of the bundle, which produced it, not sniffed from its bytes.
-    val alreadyNamed = RemapBundle.current()?.symbolsJar?.toFile()?.canonicalFile
-    val renameFor: RenameFor = { f -> if (f.canonicalFile == alreadyNamed) null else rename }
+    // different classes (Registry, Fluid, MobEffect, WorldData, ...). A hybrid's plugin jars spell MC in spigot's
+    // names whatever it runs, and every other jar spells it the runtime way. Asked of the bundle, which produced
+    // it, not sniffed from its bytes.
+    val alreadyNamed = bundle?.symbolsJar?.toFile()?.canonicalFile
+    val renameFor: RenameFor = { f ->
+        when {
+            f.canonicalFile == alreadyNamed -> null
+            f.absoluteFile in CodeOrigin.pluginSide -> forPlugins
+            else -> rename
+        }
+    }
     // Jars that would not open. Per file rather than one flag: only the shards carrying one are held back
     // from the stamp, so the rest still cache and the next launch retries just those.
     val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<File>()
@@ -100,9 +115,13 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
     Constants.LOG.info(
         "[mcp-aw] {} of {} shard(s) rebuilt, {} jar(s) gone since the last build: {} classes{}",
         shardPlan.stale.size, shards.size, shardPlan.gone, written,
-        rename?.let { " (renamed against ${it.size} runtime class names)" }.orEmpty(),
+        forPlugins?.let { " (renamed against ${it.size} runtime class names)" }.orEmpty(),
     )
-    return listOfNotNull(mixinOverlay.takeIf { withMixin }) + shardPlan.out.values.filter { it.isFile } + files
+    return buildList {
+        addAll(listOfNotNull(mixinOverlay.takeIf { withMixin }))
+        shardPlan.out.values.filterTo(this) { it.isFile }
+        addAll(files)
+    }
 }
 
 /** jar -> the entry names the overlay carries for it, in classpath order, NOT deduplicated — see
@@ -124,7 +143,7 @@ internal fun widenClasspath(entries: List<CpEntry>, pinned: LanguageVersion?): L
 private fun widenTargets(files: List<File>, renameFor: RenameFor, failed: MutableSet<File>): Map<File, List<String>> {
     val targets = LinkedHashMap<File, List<String>>()
     for (f in files) {
-        if (!f.isFile || !f.name.endsWith(".jar")) continue
+        if (!f.isFile) continue
         val rename = renameFor(f)
         val names = ArrayList<String>()
         try {
@@ -162,10 +181,11 @@ internal fun dedupeEntries(targets: Map<File, List<String>>): Map<File, List<Str
  *  Renames only what actually names a Minecraft class: the scan is a memcmp against the parse it saves,
  *  and it keeps every MC-free class (and every class on a non-renaming runtime) on the copy path. Total by
  *  design — a class that needs no change, or that cannot be parsed, comes back as its own bytes, so a caller
- *  never has to decide what "no result" means. */
+ *  never has to decide what "no result" means. Total over classes, not over the JVM: a [VirtualMachineError]
+ *  goes up instead of coming back as a copy that would pass for a class needing no change. */
 internal fun widenClassFile(buf: ByteArray, len: Int, rename: OverlayRename?, parts: OverlayParts? = null): ByteArray {
     val rn = rename?.takeIf { mentionsMinecraft(buf, len) }
-    return (try { widenPass(buf, len, rn, parts) } catch (_: Throwable) { null }) ?: buf.copyOf(len)
+    return probing { widenPass(buf, len, rn, parts) } ?: buf.copyOf(len)
 }
 
 /** Read everything a signature needs and nothing a body does — the flags for every pass here that only edits
@@ -249,7 +269,7 @@ private fun widenPass(buf: ByteArray, len: Int, rename: OverlayRename?, parts: O
                 // regression), same best-effort posture as the ACC widen.
                 val flipped = if (cap.kind == 1 || cap.kind == 2 || cap.kind == 5) {
                     // orEmpty only satisfies the type: ASM runs visit() before visitEnd(), so owner is set.
-                    try { rewriteMetadata(cap, owner.orEmpty(), rename) } catch (_: Throwable) { null }
+                    try { rewriteMetadata(cap, owner.orEmpty(), rename) } catch (_: Exception) { null }
                 } else {
                     null
                 }

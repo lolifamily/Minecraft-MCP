@@ -97,6 +97,7 @@ object RemapCache {
                 AtomicFiles.publishing(stamp) { it.toFile().writeText(loaderStamp) }
             }
 
+            provisionPluginMappings(ns, version, cacheDir)
             Constants.LOG.info("[mcp-remap] remap bundle ready (mappings + symbols) under {}", cacheDir)
             return RemapBundle.fromCache(mappings.toAbsolutePath(), symbolsDir.toAbsolutePath())
         } catch (t: Throwable) {
@@ -106,6 +107,15 @@ object RemapCache {
                 t,
             )
             return null
+        }
+    }
+
+    /** A hybrid's plugin jars spell MC in spigot's names whatever it runs. Pure Paper needs no second table: a spigot
+     *  runtime's mappings already are it, and a mojmap one never gets this far. */
+    private fun provisionPluginMappings(ns: NamespaceProbe.Namespace, version: String, cacheDir: Path) {
+        val out = cacheDir.resolve(RemapBundle.PLUGIN_MAPPINGS)
+        if (ns != NamespaceProbe.Namespace.SPIGOT && ReplBridge.pluginsExpected() && !Files.isRegularFile(out)) {
+            assembleSpigot(version, cacheDir, out)
         }
     }
 
@@ -185,7 +195,7 @@ object RemapCache {
      *  which no Mojang artifact can express, so they take the second source. */
     private fun assembleSpigot(version: String, cacheDir: Path, mappings: Path) {
         Constants.LOG.warn(
-            "[mcp-remap] FIRST LAUNCH on a spigot-mapped runtime: downloading Mojang + BuildData mappings " +
+            "[mcp-remap] FIRST LAUNCH needing spigot's names: downloading Mojang + BuildData mappings " +
                 "for MC {} (one-time)...",
             version,
         )

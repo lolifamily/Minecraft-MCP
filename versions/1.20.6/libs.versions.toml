@@ -10,3 +10,7 @@ parchmentMinecraft = "1.20.6"
 # so the patch is both legal and load-bearing — ApiVersion gates behaviour on it.
 paperApi = "1.20.6-R0.1-SNAPSHOT"
 paperApiLevel = "1.20.6"
+
+[plugins]
+# Obfuscated node: the remapping Loom entry point. The id IS the per-node fact, so it lives with the node.
+fabricLoom = "net.fabricmc.fabric-loom-remap:1.19-SNAPSHOT"

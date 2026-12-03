@@ -65,12 +65,13 @@ internal class MixinPlan(
         return written
     }
 
-    /** A failing jar costs only its own targets — what it already wrote stays, and the caller's count reports
-     *  the shortfall against the plan. */
+    /** A jar whose bytes fail costs only its own targets — what it already wrote stays, and the caller's count
+     *  reports the shortfall against the plan. [Exception] only: an [Error] is not the jar's fault, and unlike a
+     *  shard this overlay keeps no per-jar stamp to withhold, so an Error sinks it whole, to be rebuilt next launch. */
     private fun graftJar(jar: File, items: List<Pair<String, String?>>, jos: JarOutputStream): Int = try {
         ZipFile(jar).use { zf -> graftEntries(zf, renameFor(jar), items, jos) }
-    } catch (t: Throwable) {
-        Constants.LOG.warn("[mcp-aw/mixin] {} skipped: {}", jar.name, "$t")
+    } catch (e: Exception) {
+        Constants.LOG.warn("[mcp-aw/mixin] {} skipped: {}", jar.name, "$e")
         0
     }
 

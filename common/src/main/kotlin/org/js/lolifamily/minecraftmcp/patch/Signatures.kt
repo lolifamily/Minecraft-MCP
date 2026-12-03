@@ -4,6 +4,8 @@ import net.bytebuddy.description.method.MethodDescription
 import org.js.lolifamily.minecraftmcp.Constants
 import org.js.lolifamily.minecraftmcp.repl.Mappings
 import org.js.lolifamily.minecraftmcp.repl.NamespaceProbe
+import org.js.lolifamily.minecraftmcp.repl.PluginBridge
+import org.js.lolifamily.minecraftmcp.repl.probing
 import java.lang.reflect.Method
 
 /**
@@ -67,14 +69,16 @@ internal object Signatures {
         val mp = mp() ?: return runtimeMethod
         val loose = mp.reverseMethod(runtimeMethod)
         if (loose != runtimeMethod) return loose
-        return try {
-            val candidates = Class.forName(runtimeOwner, false, Constants.MC_LOADER).declaredMethods
-                .filter { it.name == runtimeMethod && !it.isSynthetic }
+        return probing {
+            // A plugin's class, past the game's loader, or nothing to read: the frame keeps its runtime name.
+            val owner = probing { Class.forName(runtimeOwner, false, Constants.MC_LOADER) }
+                ?: PluginBridge.load(runtimeOwner)
+            val candidates = owner?.declaredMethods.orEmpty().filter { it.name == runtimeMethod && !it.isSynthetic }
             candidates.map { methodToMojmap(it) }.distinct().singleOrNull()
                 ?: LineTable.descAt(runtimeOwner.replace('.', '/'), runtimeMethod, line)
                     ?.let { d -> candidates.firstOrNull { MethodDescription.ForLoadedMethod(it).descriptor == d } }
                     ?.let { methodToMojmap(it) }
-        } catch (_: Throwable) { null } ?: runtimeMethod
+        } ?: runtimeMethod
     }
 
     /**

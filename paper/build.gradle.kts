@@ -1,19 +1,8 @@
-import xyz.wagyourtail.unimined.api.UniminedExtension
-
-// Versions inline, as forge does for its FG plugins. Unlike common, this needs no buildscript{}: that block
-// exists there only to force ASM on the classpath Unimined rides in on, for MERGING the Java-25 Minecraft jar with
-// Unimined's bundled 9.7.1. :common's Minecraft is always materialized before :paper compiles — its jar is a
-// compileOnly dependency here — so by the time we look the merged artifact is a cache hit.
 plugins {
     id("multiloader-loader")
-    id("xyz.wagyourtail.unimined") version "1.4.1"
-    id("org.jetbrains.kotlin.jvm")
-    id("org.jetbrains.dokka")
     id("xyz.jpenilla.run-paper") version "3.1.0"
 }
 
-val mcpVersions = the<mcp.McpVersions>()
-val unobf: Boolean = mcpVersions.flag("unobfuscated").get()
 val mcVersion: String = mc.versions.minecraft.get()
 
 // Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. paper's Kotlin classes land in
@@ -22,29 +11,16 @@ val mcVersion: String = mc.versions.minecraft.get()
 // JVM-version pin come for free.
 val mcpArgs = mcp.McpRun.jvmArgs(project, layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath, null)
 
-// Minecraft is here only to COMPILE common's injected source, a third of which references net.minecraft. Version and
-// mappings are byte-for-byte common's — any divergence forks the cache key and turns a hit into a real remap.
-configure<UniminedExtension> {
-    minecraft {
-        version(mcVersion)
-        defaultRemapJar = false
-        defaultRemapSourcesJar = false
-        // Unimined's run configs launch VANILLA Minecraft, useless for a plugin, and its `runServer` would collide
-        // with run-paper's. run-paper owns the dev run here.
-        runs {
-            off = true
-        }
-        if (!unobf) {
-            mappings {
-                mojmap()
-                parchment(mcpVersions.version("parchmentMinecraft").get(), mcpVersions.version("parchment").get())
-            }
-        } else {
-            mappings {
-                devNamespace("official")
-            }
-        }
-    }
+// Minecraft is here only to COMPILE common's injected source, a third of which references net.minecraft. It comes from
+// :common, the one Unimined setup in the build (why only one: see vanillaMinecraft there), and is appended to the
+// source set's classpath exactly where Unimined itself appended it: after the regular compile classpath and outside its
+// conflict resolution, so javac, kotlinc and Dokka see the same jars in the same order.
+val vanillaMinecraft = configurations.create("vanillaMinecraft") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+sourceSets.main {
+    compileClasspath += vanillaMinecraft
 }
 
 repositories {
@@ -56,6 +32,7 @@ repositories {
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${mc.versions.paperApi.get()}")
+    "vanillaMinecraft"(project(path = ":common", configuration = "vanillaMinecraft"))
 }
 
 // No runtime/packaging block for the Kotlin + ByteBuddy the other loaders route through additionalRuntimeClasspath

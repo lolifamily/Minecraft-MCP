@@ -1,8 +1,5 @@
 plugins {
-    // Versions live in settings.gradle.kts pluginManagement; apply-false here so the subprojects that apply them
-    // do so without repeating one — and so all of them share a SINGLE plugin load off this classpath.
-    id("net.neoforged.moddev") apply false
-    // Applied, not apply-false: the root is the aggregator. Version rides buildSrc's classpath like the others.
+    // Applied: the root is the aggregator. Version rides buildSrc's classpath.
     id("org.jetbrains.dokka")
     // Isolated Projects forbids the root configuring its children, so what was allprojects{} is now a convention
     // every project applies itself. The root is one of them.
@@ -32,6 +29,8 @@ dependencies {
 // way in, as multiloader-loader does for the mod-list logo. Sync, not Copy: the directory is handed over whole, so
 // a stale file in it would ship.
 val dokkaAssets = tasks.register<Sync>("dokkaAssets") {
+    group = "documentation"
+    description = "Prepares Dokka branding assets."
     from(layout.settingsDirectory.file("branding/icon.svg")) { rename("icon.svg", "logo-icon.svg") }
     into(layout.buildDirectory.dir("dokkaAssets"))
 }

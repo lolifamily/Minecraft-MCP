@@ -34,10 +34,14 @@ interface IPlatformHelper {
      *  whose runtime is not mojmap-named must replace wholesale rather than remap. */
     fun runCommands(handle: Any, command: String): String = CommandRunner.run(handle, command)
 
-    /** A directory this mod owns and may write to — every REPL cache lives under it. Asked of the loader, not
-     *  derived from `user.dir`: that is the process cwd, which only happens to be the game dir. Pure — callers
-     *  create what they need. */
+    /** Asked of the host, never assumed to be the cwd: a launcher's `--gameDir` can point a mod loader elsewhere,
+     *  though a Bukkit server's root is the cwd by definition. Read on every `initialize`, so it must not throw. */
+    val gameDir: Path
+
+    /** A directory this mod owns and may write to — every REPL cache lives under it. Defaulted for the mod loaders;
+     *  a plugin host overrides it, a plugin's place being its data folder. Pure — callers create what they need. */
     val cacheDir: Path
+        get() = gameDir.resolve(Constants.CACHE_DIR_NAME)
 
     /** This mod's config FILE, laid out where each loader's users look for one. Creates neither the file nor its parent directory. */
     val configPath: Path

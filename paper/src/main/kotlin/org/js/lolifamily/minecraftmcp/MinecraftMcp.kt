@@ -10,6 +10,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import org.js.lolifamily.minecraftmcp.exec.Lanes
 import org.js.lolifamily.minecraftmcp.platform.PaperPlatformHelper
 import org.js.lolifamily.minecraftmcp.repl.ReplBridge
+import java.util.logging.Filter
 
 // Paper entry point. Bukkit constructs the main class via its no-arg constructor, so this must stay a `class`.
 class MinecraftMcp :
@@ -20,6 +21,8 @@ class MinecraftMcp :
         // First statement: a re-enter that skipped onDisable() inherits a true flag, and nothing ever clears
         // Lane.tickSource, so until this runs the server lane reads ready with no heartbeat behind it.
         running = false
+        // Snippets reach every plugin by design, so old Paper's warning about undeclared plugin access says nothing here.
+        logger.filter = Filter { it.message?.contains("not a depend or softdepend") != true }
         Constants.LOG.info("Hello Paper world!")
         // init() claims the JVM as its first act and logs why it stood down, so a false here means nothing
         // was started. disablePlugin() is synchronous and closes our PluginClassLoader on the way out.

@@ -73,16 +73,14 @@ object NamespaceProbe {
         }
     }
 
-    /** True when compiled (mojmap) script bytecode must be remapped before it can link the runtime.
-     *  `@JvmStatic`: called statically from the must-stay-Java `ReplBridge`. */
-    @JvmStatic
+    /** True when compiled (mojmap) script bytecode must be remapped before it can link the runtime. */
     fun needsRemap(): Boolean {
         val ns = current()
         return ns != Namespace.MOJMAP && ns != Namespace.UNKNOWN
     }
 
     /** Load [name] as a live class on the loader that defines MC (no init), or null if absent. */
-    private fun classOrNull(name: String): Class<*>? = try { Class.forName(name, false, Constants.MC_LOADER) } catch (_: Throwable) { null }
+    private fun classOrNull(name: String): Class<*>? = probing { Class.forName(name, false, Constants.MC_LOADER) }
 
     private fun probe(): Namespace {
         val anchor = classOrNull(ANCHOR_MOJMAP_CLASS)
@@ -90,7 +88,7 @@ object NamespaceProbe {
         // Class name resolved as mojmap → members are either mojmap (MOJMAP) or SRG (MIXED_SRG). Confirm SRG
         // positively (an f_NNNNN field) rather than reading "STONE absent" as proof — any other cause of STONE's
         // absence falls through to UNKNOWN → no remap, the safe action while the class name is still mojmap.
-        val fields = try { anchor.declaredFields } catch (_: Throwable) { return Namespace.UNKNOWN }
+        val fields = probing { anchor.declaredFields } ?: return Namespace.UNKNOWN
         return when {
             fields.any { it.name == ANCHOR_MOJMAP_FIELD }  -> Namespace.MOJMAP
             fields.any { SRG_FIELD_NAME.matches(it.name) } -> Namespace.MIXED_SRG

@@ -3,10 +3,9 @@ package org.js.lolifamily.minecraftmcp.repl.impl
 import net.fabricmc.tinyremapper.IMappingProvider
 import net.fabricmc.tinyremapper.TinyUtils
 import org.js.lolifamily.minecraftmcp.Constants
-import org.js.lolifamily.minecraftmcp.repl.RemapBundle
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.Remapper
-import java.nio.file.Paths
+import java.nio.file.Path
 
 // ============================================================================================
 // The runtime -> mojmap CLASS rename the access-widen overlay applies wherever the runtime spells MC classes
@@ -40,7 +39,7 @@ internal class OverlayRename(private val table: Map<String, String>) : Remapper(
 }
 
 /**
- * Build the rename, or null when this runtime renames no classes.
+ * Build the rename [path] holds, or null when it renames no classes — or cannot be read, which is logged.
  *
  * Fabric production and spigot both rename CLASSES — `class_2338` and `BlockPosition` for the same `BlockPos`.
  * Forge Mixed-SRG does not: it obfuscates members only, so its rows are identities — dropped below, leaving an
@@ -49,12 +48,12 @@ internal class OverlayRename(private val table: Map<String, String>) : Remapper(
  * Reads the bundle's mappings FILE rather than the Mappings singleton: the file is on disk as soon as
  * RemapBundle publishes, so this inherits buildClasspath's existing remap dependency and opens no new window.
  */
-internal fun classRename(): OverlayRename? {
-    val path = (RemapBundle.current() ?: return null).mappings.toString()
-    if (path.endsWith(".tsrg")) return null // forge: class names identical on both sides
+internal fun classRename(path: Path?): OverlayRename? {
+    // No such table, or forge's: class names identical on both sides.
+    if (path == null || path.toString().endsWith(".tsrg")) return null
     val table = HashMap<String, String>(8192)
     try {
-        TinyUtils.createTinyMappingProvider(Paths.get(path), "intermediary", "named")
+        TinyUtils.createTinyMappingProvider(path, "intermediary", "named")
             .load(object : IMappingProvider.MappingAcceptor {
                 override fun acceptClass(srcName: String, dstName: String) {
                     if (srcName != dstName) table[srcName] = dstName
@@ -70,6 +69,8 @@ internal fun classRename(): OverlayRename? {
                     dstName: String,
                 ) = Unit
             })
+    } catch (e: VirtualMachineError) {
+        throw e // probing, spelled out for the log below: a JVM short of memory is not an unreadable table
     } catch (t: Throwable) {
         Constants.LOG.warn("[mcp-aw] rename table unreadable ({}) — overlay keeps runtime class names", path, t)
         return null

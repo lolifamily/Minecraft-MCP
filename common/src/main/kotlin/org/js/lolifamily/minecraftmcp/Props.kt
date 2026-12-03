@@ -39,7 +39,6 @@ object Props {
     }
 
     /** Trimmed, or null when unset — and empty IS unset, at every source. */
-    @JvmStatic
     fun str(key: String): String? = resolve(key)?.value
 
     fun long(key: String, def: Long): Long {
@@ -50,7 +49,6 @@ object Props {
     }
 
     /** `true|yes|on|1` / `false|no|off|0`, case-insensitive. */
-    @JvmStatic
     fun bool(key: String, def: Boolean): Boolean {
         val r = resolve(key) ?: return def
         val v = r.value.lowercase(Locale.ROOT)

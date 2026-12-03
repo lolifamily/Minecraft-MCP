@@ -8,6 +8,7 @@ import org.js.lolifamily.minecraftmcp.platform.services.IPlatformHelper
 import org.js.lolifamily.minecraftmcp.platform.services.ModCode
 import org.js.lolifamily.minecraftmcp.platform.services.ModId
 import org.js.lolifamily.minecraftmcp.repl.RemapBundle
+import java.lang.reflect.Modifier
 import java.nio.file.FileSystems
 import java.nio.file.Path
 
@@ -17,16 +18,19 @@ class ForgePlatformHelper : IPlatformHelper {
     override val platformId: String
         get() = "Forge/" + FMLLoader.versionInfo().forgeVersion()
 
-    override fun isModLoaded(modId: String): Boolean {
-        // forge 64.x (26.1+) turned ModList into an all-static utility (the ModList.get() singleton is gone);
-        // <=1.21 forge is ModList.get().isLoaded(id).
+    override fun isModLoaded(modId: String): Boolean = modList("isLoaded", modId) as Boolean
+
+    /**
+     * ModList's [name], called on what owns it: forge 64.x (26.1+) turned ModList into an all-static utility and dropped
+     * the get() singleton, <=1.21 is ModList.get().<name>. Told apart by the method's own modifier rather than by trying
+     * the static shape and catching: that could not tell the wrong shape from a real failure in the right one, and on
+     * 64.x answered the second with get()'s NoSuchMethodException.
+     */
+    @Suppress("SpreadOperator") // at most one argument
+    private fun modList(name: String, vararg args: String): Any? {
         val ml = Class.forName("net.minecraftforge.fml.ModList")
-        return try {
-            ml.getMethod("isLoaded", String::class.java).invoke(null, modId) as Boolean            // static (26.1+)
-        } catch (_: Throwable) {
-            val inst = ml.getMethod("get").invoke(null)                                             // singleton (<=1.21)
-            inst.javaClass.getMethod("isLoaded", String::class.java).invoke(inst, modId) as Boolean
-        }
+        val m = ml.getMethod(name, *Array(args.size) { String::class.java })
+        return m.invoke(if (Modifier.isStatic(m.modifiers)) null else ml.getMethod("get").invoke(null), *args)
     }
 
     override val isDedicatedServer: Boolean
@@ -34,25 +38,21 @@ class ForgePlatformHelper : IPlatformHelper {
 
     // Not reflective, unlike the ModList calls below: FMLPaths kept its static shape across the 26.1 rework
     // (verified against the fmlloader sources at tag 26.1.2), so both calls span the whole supported range.
-    override val cacheDir: Path
-        get() = FMLPaths.GAMEDIR.get().resolve(Constants.CACHE_DIR_NAME)
+    override val gameDir: Path
+        get() = FMLPaths.GAMEDIR.get()
 
     override val configPath: Path
         get() = FMLPaths.CONFIGDIR.get().resolve("${Constants.MOD_ID}.json")
 
-    override fun modCodePaths(): List<ModCode> = runCatching {
+    // Unguarded: ModJarCollector, the one caller, logs a failure with its cause, then carries on without this list.
+    // Caught here instead, the only trace left would be a smaller mod count.
+    override fun modCodePaths(): List<ModCode> {
         // getModFiles() is static on 64.x, instance on <=1.21, so that one call is reflective. The
         // getFile()->getFilePath() tail is compile-visible (forgespi) and unchanged across the whole range.
-        val ml = Class.forName("net.minecraftforge.fml.ModList")
-        val modFiles = try {
-            ml.getMethod("getModFiles").invoke(null)                       // static (26.1+)
-        } catch (_: Throwable) {
-            val inst = ml.getMethod("get").invoke(null)                    // singleton (<=1.21)
-            inst.javaClass.getMethod("getModFiles").invoke(inst)
-        } as List<*>
+        val modFiles = modList("getModFiles") as List<*>
         // Skip the runtime MC mod: its srg members would shadow the mojmap symbol jar.
         val dropMc = RemapBundle.current() != null
-        modFiles.mapNotNull { mfi ->
+        return modFiles.mapNotNull { mfi ->
             (mfi as? IModFileInfo)?.let { info ->
                 if (dropMc && info.mods.any { it.modId == "minecraft" }) return@mapNotNull null
                 // filePath is the real jar for a mods-folder mod, but a jar-in-jar mod's is the `jij:` root:
@@ -65,7 +65,7 @@ class ForgePlatformHelper : IPlatformHelper {
                 ModCode(path, info.mods.map { ModId(it.modId, it.version.toString()) })
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     /** `getSecureJar().getRootPath()`, reflectively — forge 64.x (26.1+) dropped getSecureJar(). */
     private fun secureJarRoot(modFile: Any): Path? = runCatching {
@@ -80,13 +80,7 @@ class ForgePlatformHelper : IPlatformHelper {
     // invoked reflectively too; its toString() is the version string.
     override val modVersion: String
         get() = runCatching {
-            val ml = Class.forName("net.minecraftforge.fml.ModList")
-            val opt = try {
-                ml.getMethod("getModContainerById", String::class.java).invoke(null, Constants.MOD_ID)         // static (26.1+)
-            } catch (_: Throwable) {
-                val inst = ml.getMethod("get").invoke(null)                                                     // singleton (<=1.21)
-                inst.javaClass.getMethod("getModContainerById", String::class.java).invoke(inst, Constants.MOD_ID)
-            } as java.util.Optional<*>
+            val opt = modList("getModContainerById", Constants.MOD_ID) as java.util.Optional<*>
             val container = opt.orElse(null) ?: return@runCatching "unknown"
             val info = container.javaClass.getMethod("getModInfo").invoke(container)
             info.javaClass.getMethod("getVersion").invoke(info).toString()

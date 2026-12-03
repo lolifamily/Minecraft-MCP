@@ -4,6 +4,7 @@ import org.js.lolifamily.minecraftmcp.Constants
 import java.io.File
 import java.lang.module.ResolvedModule
 import java.net.URI
+import java.net.URISyntaxException
 import java.net.URLClassLoader
 import java.security.CodeSource
 
@@ -17,7 +18,6 @@ import java.security.CodeSource
  */
 object ClasspathCollector {
 
-    @JvmStatic
     fun collect(mcAnchor: Class<*>): LinkedHashSet<File> {
         val out = LinkedHashSet<File>()
         log(
@@ -33,14 +33,14 @@ object ClasspathCollector {
         }
 
         // On a remap runtime the runtime MC jar is redundant — mc-symbols.jar supplies net.minecraft — so drop it.
-        // Index size only: ReplBridge PREPENDS the symbol jars, so a copy that survives here can't shadow them.
+        // Index size only: ReplJars PREPENDS the symbol jars, so a copy that survives here can't shadow them.
         // Two identities, because Module.getName() is null for an UNNAMED module: the name catches Forge/NeoForge
         // (securejarhandler's "minecraft") without resolving a union: URI, the file catches Knot and plugin hosts,
         // where a name-only test reads null and silently never fires.
         val dropMc = RemapBundle.current() != null
         val skipMcModule: String? = if (dropMc) mcAnchor.module.name else null
         val skipMcFile: File? = if (dropMc) {
-            runCatching { JarLocator.toJarFile(mcAnchor.protectionDomain?.codeSource?.location) }.getOrNull()?.absoluteFile
+            JarLocator.toJarFile(mcAnchor.protectionDomain?.codeSource?.location)?.absoluteFile
         } else {
             null
         }
@@ -61,8 +61,8 @@ object ClasspathCollector {
                 if (cs?.location != null) {
                     addUri(out, cs.location.toURI())
                 }
-            } catch (t: Throwable) {
-                log("anchor CodeSource failed: $t")
+            } catch (e: URISyntaxException) {
+                log("anchor CodeSource failed: $e")
             }
         }
 
@@ -110,7 +110,7 @@ object ClasspathCollector {
     private fun addUri(out: MutableSet<File>, uri: URI) {
         // jrt:/<module> is a JDK platform module: it lives in the lib/modules image, so no File backs it, and the
         // compiler reads those itself off jdkHome. Drop it here so the unresolved log only carries real failures.
-        if ("jrt".equals(uri.scheme, ignoreCase = true)) return
+        if (uri.scheme == "jrt") return
         val f = JarLocator.toJarFile(uri)
         if (f != null) {
             add(out, f)
@@ -124,13 +124,8 @@ object ClasspathCollector {
     }
 
     private fun add(out: MutableSet<File>, f: File) {
-        try {
-            val abs = f.absoluteFile
-            if (abs.exists()) {
-                out.add(abs)
-            }
-        } catch (_: Throwable) {
-        }
+        val abs = f.absoluteFile
+        if (abs.exists()) out.add(abs)
     }
 
     private fun log(m: String) {

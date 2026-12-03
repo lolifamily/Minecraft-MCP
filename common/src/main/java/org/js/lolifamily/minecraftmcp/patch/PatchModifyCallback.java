@@ -17,7 +17,8 @@ public interface PatchModifyCallback {
      *
      * @param key      the patch key that fired
      * @param self     the receiver of the patched method ({@code null} for static methods)
-     * @param args     the argument slots as they stand at exit, boxed. Read-only here — the body has
+     * @param args     the arguments as they reached this patch, boxed. A reassignment inside the body does
+     *                 not show here; a change to an argument object does. Read-only here — the body has
      *                 already run, so writing them changes nothing
      * @param returned the return value, boxed; {@code null} for {@code void} methods, and meaningless
      *                 when {@code thrown} is non-null

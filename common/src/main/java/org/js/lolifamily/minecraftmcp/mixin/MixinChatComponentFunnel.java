@@ -28,7 +28,7 @@ class MixinChatComponentFunnel {
     // allow = 1: a shape selector could match a second entry on a later version and double every line.
     @Dynamic("1.19-1.21 chat funnel; absent on 1.18.2, renamed to addPlayerMessage on 26.1+")
     @Inject(method = "desc=/^\\(L[^;]+;L[^;]+;L[^;]+;\\)V$/", at = @At("HEAD"), allow = 1)
-    private void mcp$capture(Component chatComponent, @Coerce Object headerSignature, @Coerce Object tag, CallbackInfo ci) {
+    private void mcpCapture(Component chatComponent, @Coerce Object headerSignature, @Coerce Object tag, CallbackInfo ci) {
         ChatCapture.append(chatComponent);
     }
 }

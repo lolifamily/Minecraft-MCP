@@ -1,8 +1,6 @@
 plugins {
     id("multiloader-loader")
     id("net.neoforged.moddev")
-    id("org.jetbrains.kotlin.jvm")
-    id("org.jetbrains.dokka")
 }
 
 val mcpVersions = the<mcp.McpVersions>()
@@ -70,13 +68,13 @@ dependencies {
     if (!unobf) {
         "additionalRuntimeClasspath"("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
         "additionalRuntimeClasspath"("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
-        "additionalRuntimeClasspath"("net.bytebuddy:byte-buddy:1.18.14")
-        "additionalRuntimeClasspath"("net.bytebuddy:byte-buddy-agent:1.18.14")
+        "additionalRuntimeClasspath"("net.bytebuddy:byte-buddy:1.18.17")
+        "additionalRuntimeClasspath"("net.bytebuddy:byte-buddy-agent:1.18.17")
     } else {
         runtimeOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
         runtimeOnly("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
-        runtimeOnly("net.bytebuddy:byte-buddy:1.18.14")
-        runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.14")
+        runtimeOnly("net.bytebuddy:byte-buddy:1.18.17")
+        runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.17")
     }
 
     // Packaging: jar-in-jar for production. kotlin reflection resolves its impl through the stdlib's OWN loader,
@@ -87,6 +85,6 @@ dependencies {
         jarJar("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("2.4.21") } }
         jarJar("org.jetbrains.kotlin:kotlin-reflect") { version { strictly("2.4.21") } }
     }
-    jarJar("net.bytebuddy:byte-buddy") { version { strictly("1.18.14") } }
-    jarJar("net.bytebuddy:byte-buddy-agent") { version { strictly("1.18.14") } }
+    jarJar("net.bytebuddy:byte-buddy") { version { strictly("1.18.17") } }
+    jarJar("net.bytebuddy:byte-buddy-agent") { version { strictly("1.18.17") } }
 }

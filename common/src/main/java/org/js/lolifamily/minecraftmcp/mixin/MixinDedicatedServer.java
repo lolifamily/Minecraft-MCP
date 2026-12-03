@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 class MixinDedicatedServer {
 
     @Inject(method = "initServer()Z", at = @At("RETURN"))
-    private void mcp$pluginsReady(CallbackInfoReturnable<Boolean> cir) {
+    private void mcpPluginsReady(CallbackInfoReturnable<Boolean> cir) {
         ReplBridge.pluginsLatch.countDown();
     }
 }

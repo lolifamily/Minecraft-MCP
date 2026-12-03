@@ -1,40 +1,18 @@
-import net.fabricmc.loom.api.LoomGradleExtensionAPI
-
-// Fabric Loom is applied via buildscript{} + apply(plugin=...) (NOT the plugins{} DSL) because its plugin id
-// switches at the DEOBFUSCATION boundary: net.fabricmc.fabric-loom (no-remap) for MC 26.1+ vs
-// net.fabricmc.fabric-loom-remap for ≤1.21 — and the restricted plugins{} DSL can't branch a plugin id. Because it's
-// applied (not in plugins{}), Loom's configurations get no generated kts accessors, so
-// minecraft/mappings/modImplementation/include are addressed by name (string-invoke) and the extension via
-// configure<LoomGradleExtensionAPI>.
-//
-// Both eras share ONE artifact (net.fabricmc:fabric-loom) at the SAME version, so it's a plain constant here;
-// only the plugin ID differs, chosen below from the node's `unobfuscated` flag.
-buildscript {
-    repositories {
-        maven { url = uri("https://maven.fabricmc.net/") }
-        gradlePluginPortal()
-        mavenCentral()
-    }
-    dependencies {
-        classpath("net.fabricmc:fabric-loom:1.18-SNAPSHOT")
-    }
-}
-
+// The Loom plugin id switches at the DEOBFUSCATION boundary: net.fabricmc.fabric-loom (no-remap) for MC 26.1+ vs
+// net.fabricmc.fabric-loom-remap for ≤1.21. That makes the id a per-node fact, so it lives in the node's `mc` catalog
+// with the rest of them; both ids resolve to the one net.fabricmc:fabric-loom artifact. `mappings` and
+// `modImplementation` exist on the remap id only, hence the string-invoke on those two.
 plugins {
     id("multiloader-loader")
-    id("org.jetbrains.kotlin.jvm")
-    id("org.jetbrains.dokka")
+    alias(mc.plugins.fabricLoom)
 }
 
 val mcpVersions = the<mcp.McpVersions>()
 val modId = providers.gradleProperty("mod_id").get()
 
 // Deobfuscation flag, from the active node's gradle.properties. 26.1+ ships unobfuscated → Loom must NOT remap
-// (no mappings, plain `jar`); ≤1.21 stays obfuscated (mappings + remapJar). Branches the loom apply (id), and the
-// dependency/mixin blocks below.
+// (no mappings, plain `jar`); ≤1.21 stays obfuscated (mappings + remapJar). Branches the dependency/mixin blocks below.
 val unobf = mcpVersions.flag("unobfuscated").get()
-apply(plugin = if (unobf) "net.fabricmc.fabric-loom" else "net.fabricmc.fabric-loom-remap")
-val loom = the<LoomGradleExtensionAPI>()
 
 // Run JVM args: shared values via mcp.McpRun.jvmArgs; only the class dirs differ. fabric's Java and Kotlin classes
 // land in build/classes/{java,kotlin}/main, the REPL impl in the latter. Built here at Project scope so `layout`
@@ -48,7 +26,7 @@ val mcVersion = mc.versions.minecraft.get()
 val fabricLoaderVersion = mc.versions.fabricLoader.get()
 
 dependencies {
-    "minecraft"("com.mojang:minecraft:$mcVersion")
+    minecraft("com.mojang:minecraft:$mcVersion")
     if (!unobf) {
         // Obfuscated (≤1.21): mojmap + Parchment as the mapping set Loom deobfuscates against; mods get remapped
         // (modImplementation). loom's layered-mappings DSL is @ApiStatus.Experimental with no stable alternative.
@@ -68,25 +46,25 @@ dependencies {
 
     // ByteBuddy (core-vs-agent split: see mcp.McpRun). Compile comes from multiloader-common's compileOnly; the
     // DEV run needs them at runtime → runtimeOnly (loom's run classpath includes runtimeOnly).
-    runtimeOnly("net.bytebuddy:byte-buddy:1.18.14")
-    runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.14")
+    runtimeOnly("net.bytebuddy:byte-buddy:1.18.17")
+    runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.17")
     // Bundle both into the mod jar (jar-in-jar). dev loom puts `implementation` deps on the game classpath; a
     // production server does not, so without this the shipped mod has no ByteBuddy at all and both the friend
     // weave and the patch engine die. (Lane heartbeats do NOT — they are Mixins, not patches.)
-    "include"("net.bytebuddy:byte-buddy:1.18.14")
-    "include"("net.bytebuddy:byte-buddy-agent:1.18.14")
+    include("net.bytebuddy:byte-buddy:1.18.17")
+    include("net.bytebuddy:byte-buddy-agent:1.18.17")
 
     // Kotlin runtime, as on forge/neoforge. Loom's generated id (org_jetbrains_kotlin_*) is the one FLK's own
     // nested copies carry, so a pack with FLK dedups by id instead of loading both.
     // -PnoKotlinJij skips these, leaving kotlin to the platform's provider — deliberately without declaring a
     // dependency on it in exchange.
     if (!providers.gradleProperty("noKotlinJij").isPresent) {
-        "include"("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
-        "include"("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
+        include("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+        include("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
     }
 }
 
-configure<LoomGradleExtensionAPI> {
+loom {
     // Mixin refmap is an OBFUSCATION artifact (mojmap→intermediary remap). Unobfuscated runtimes (26.1+)
     // resolve mixin targets by their shipped names directly, so no refmap/legacy-AP is needed — and the
     // no-remap Loom may not even expose useLegacyMixinAp. Only configure it for obfuscated nodes.

@@ -44,7 +44,9 @@ internal class OverlayParts(private val pinned: LanguageVersion?) {
         }
     }
 
-    /** The module file's bytes, or null if nothing was recorded (or the writer refused the shape). */
+    /** The module file's bytes, or null if nothing was recorded. Unguarded: the writer checks neither version nor
+     *  shape — kotlin-metadata-jvm validates on read — so what can still get out is the JVM running out of something,
+     *  which the shard's own catch retries next launch. */
     @OptIn(UnstableMetadataApi::class)
     fun toBytes(): ByteArray? {
         if (facades.isEmpty() && multiParts.isEmpty()) return null
@@ -55,7 +57,7 @@ internal class OverlayParts(private val pinned: LanguageVersion?) {
                 multiParts[pkg]?.toSortedMap() ?: mutableMapOf(),
             )
         }
-        return runCatching { KotlinModuleMetadata(module, metadataVersion()).write() }.getOrNull()
+        return KotlinModuleMetadata(module, metadataVersion()).write()
     }
 
     /** The level the frontend was pinned to: it rejects a module file newer than that, and does it silently.

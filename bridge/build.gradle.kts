@@ -7,10 +7,9 @@
 import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
 
 plugins {
-    `java-library`
+    // bridge cannot apply multiloader-common (see below), so it picks up the shared Java layer directly.
+    id("mcp-java")
     id("org.jetbrains.dokka")
-    // bridge cannot apply multiloader-common (see below), so it picks up the shared base directly.
-    id("mcp-base")
 }
 
 val modId = providers.gradleProperty("mod_id").get()

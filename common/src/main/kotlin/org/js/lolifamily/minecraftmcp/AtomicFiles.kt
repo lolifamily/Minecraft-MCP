@@ -37,7 +37,6 @@ object AtomicFiles {
      * `ATOMIC_MOVE` orders the swap, it does not commit the bytes. Worst case is the config file, which
      * [ConfigFile] refuses to regenerate over once it fails to read — so a torn one is permanent.
      */
-    @JvmStatic
     @Throws(IOException::class)
     fun publishing(dest: Path, write: Writer) {
         val dir = dest.toAbsolutePath().parent
@@ -66,7 +65,6 @@ object AtomicFiles {
      * Durability without atomicity, for a write that deliberately skips [publishing]: what it buys is an
      * ORDER, [p] on disk before whatever is written next.
      */
-    @JvmStatic
     @Throws(IOException::class)
     fun fsync(p: Path) {
         FileChannel.open(p, StandardOpenOption.WRITE).use { it.force(true) }

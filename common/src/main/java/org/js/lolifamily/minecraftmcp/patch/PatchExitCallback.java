@@ -18,8 +18,8 @@ public interface PatchExitCallback {
      *
      * @param key      the patch key that fired
      * @param self     the receiver of the patched method ({@code null} for static methods)
-     * @param args     the argument slots as they stand at exit, boxed — the method body may have
-     *                 reassigned them, so these are not necessarily the values it was called with
+     * @param args     the arguments as they reached this patch, boxed. A reassignment inside the body does
+     *                 not show here; a change to an argument object does
      * @param returned the return value, boxed; {@code null} for {@code void} methods, and meaningless
      *                 when {@code thrown} is non-null (a throwing method has no return value)
      * @param thrown   the exception leaving the method, or {@code null} on a normal return

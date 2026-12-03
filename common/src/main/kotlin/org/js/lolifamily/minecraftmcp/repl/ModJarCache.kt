@@ -7,6 +7,7 @@ import org.js.lolifamily.minecraftmcp.platform.services.ModCode
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.FileSystem
 import java.nio.file.FileSystems
 import java.nio.file.Files
@@ -99,7 +100,7 @@ internal object ModJarCache {
         repeat(12) {
             val fs = p.fileSystem
             if (fs == FileSystems.getDefault()) {
-                return runCatching { p.toFile().takeIf { f -> f.isFile } }.getOrNull()
+                return p.toFile().takeIf { f -> f.isFile }
             }
             val next = backingPath(fs, "getPrimaryPath") ?: backingPath(fs, "getTarget") ?: return null
             if (next == p) return null
@@ -130,8 +131,8 @@ internal object ModJarCache {
                 val i = line.indexOf('|')
                 if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
             }.toMap()
-        } catch (t: Throwable) {
-            Constants.LOG.warn("[mcp-repl/mods] stamp unreadable, rebuilding: {}", "$t")
+        } catch (e: IOException) {
+            Constants.LOG.warn("[mcp-repl/mods] stamp unreadable, rebuilding: {}", "$e")
             emptyMap()
         }
     }
@@ -143,26 +144,26 @@ internal object ModJarCache {
             AtomicFiles.publishing(stampFile().toPath()) { tmp ->
                 tmp.toFile().writeText(now.entries.joinToString("\n") { "${it.key}|${it.value}" })
             }
-        } catch (t: Throwable) {
-            Constants.LOG.warn("[mcp-repl/mods] stamp write failed; caches rebuild next launch", t)
+        } catch (e: IOException) {
+            Constants.LOG.warn("[mcp-repl/mods] stamp write failed; caches rebuild next launch", e)
         }
     }
 
     /** Copy one class file into [jos] as a STORED entry. Duplicate paths (a union/overlay FS can surface the
      *  same class twice) are dropped — `putNextEntry` would throw — and an unreadable file is skipped rather
-     *  than failing the whole repack. */
+     *  than failing the whole repack. The read alone: a failed write leaves the stream unusable and sinks the jar
+     *  either way, and out here it does so at once under its own cause — skipped, `close()` would report it as a
+     *  mismatched CRC. [probing], so running out of memory is not taken for an unreadable file. */
     private fun writeStoredEntry(jos: JarOutputStream, root: Path, src: Path, seen: MutableSet<String>) {
-        try {
-            val name = root.relativize(src).toString().replace('\\', '/')
-            if (!seen.add(name)) return
-            val bytes = Files.readAllBytes(src)
-            val entry = JarEntry(name).apply {
-                method = java.util.zip.ZipEntry.STORED
-                size = bytes.size.toLong()
-                compressedSize = bytes.size.toLong()
-                crc = CRC32().apply { update(bytes) }.value
-            }
-            jos.putNextEntry(entry); jos.write(bytes); jos.closeEntry()
-        } catch (_: Throwable) { /* skip unreadable entry */ }
+        val name = root.relativize(src).toString().replace('\\', '/')
+        if (!seen.add(name)) return
+        val bytes = probing { Files.readAllBytes(src) } ?: return
+        val entry = JarEntry(name).apply {
+            method = java.util.zip.ZipEntry.STORED
+            size = bytes.size.toLong()
+            compressedSize = bytes.size.toLong()
+            crc = CRC32().apply { update(bytes) }.value
+        }
+        jos.putNextEntry(entry); jos.write(bytes); jos.closeEntry()
     }
 }

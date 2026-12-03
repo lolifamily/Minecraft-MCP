@@ -46,7 +46,7 @@ internal class StampRow(val contentKey: String, val shard: String, val length: L
 /**
  * Cut [entries] into the environment shard plus one shard per user-space jar.
  *
- * The environment shard is inserted where its first member sat, which in practice is the front — ReplBridge
+ * The environment shard is inserted where its first member sat, which in practice is the front — ReplJars
  * prepends mc-symbols. That does move the rest of the environment ahead of any mod it used to trail, but on
  * Forge those all come out of `Configuration.modules()`, an unordered Set, so there was no order to preserve;
  * elsewhere it only lifts our own jar-in-jar, whose runtime copy is the one identity anyway.
@@ -79,7 +79,7 @@ internal fun shardsOf(entries: List<CpEntry>): List<Shard> {
  */
 internal fun resolveShards(dir: File, shards: List<Shard>, wantEnv: List<String>, rebuild: Boolean): ShardPlan {
     val envChanged = rebuild || readEnvRows(File(dir, ENV_STAMP)) != wantEnv
-    if (envChanged) dir.listFiles()?.forEach { runCatching { it.delete() } }
+    if (envChanged) dir.listFiles()?.forEach { it.delete() }
     val known = if (envChanged) emptyMap() else readModsStamp(File(dir, MODS_STAMP))
     val out = LinkedHashMap<Shard, File>()
     val stale = ArrayList<Shard>()
@@ -126,7 +126,7 @@ internal fun publishStamps(dir: File, shards: List<Shard>, out: Map<Shard, File>
 /** Delete whatever this run did not name — a mod that is gone, or a shard whose name moved. Cheap; a file
  *  another instance still holds open just survives to the next sweep. */
 internal fun sweepStale(dir: File, keep: Set<String>) {
-    dir.listFiles()?.forEach { if (it.name !in keep) runCatching { it.delete() } }
+    dir.listFiles()?.forEach { if (it.name !in keep) it.delete() }
 }
 
 /** A user shard's file name: the loader's id where there is one, so a version bump overwrites the shard

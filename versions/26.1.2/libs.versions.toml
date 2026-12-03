@@ -8,3 +8,7 @@ fabricLoader = "0.19.3"
 # track the newest one. paperApiLevel is plugin.yml's api-version, which takes the plain MC version.
 paperApi = "26.1.2.build.+"
 paperApiLevel = "26.1.2"
+
+[plugins]
+# Unobfuscated node: the no-remap Loom entry point. The id IS the per-node fact, so it lives with the node.
+fabricLoom = "net.fabricmc.fabric-loom:1.19-SNAPSHOT"

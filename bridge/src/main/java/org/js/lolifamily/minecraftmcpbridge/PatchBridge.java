@@ -14,8 +14,8 @@ import java.util.Arrays;
  * key back as the patch id while the slot stays this class's business.
  *
  * <p>{@link #fireEnter} / {@link #fireExit} observe; {@link #fireIntercept} / {@link #fireModify} return a
- * value the advice assigns. All four share one rule: a handler that throws is caught here, and the answer
- * degrades to whatever leaves the patched method untouched.
+ * value the advice assigns. All four share one rule: a handler that throws is caught here and told through
+ * {@link Handler#failed}, and the answer degrades to whatever leaves the patched method untouched.
  *
  * <p><b>Re-entrancy is unguarded, deliberately.</b> A handler that reaches the method it patched fires it
  * again until the stack ends — the caller's mistake, and their own stack trace names it. A latch would
@@ -97,8 +97,8 @@ public final class PatchBridge {
 
     /**
      * Target of the inlined {@code INVOKESTATIC} woven at the head of an entry-patched method. Cheap, and
-     * never throws out of the patched method — a handler's throwable is caught and logged here, not
-     * propagated to the caller.
+     * never throws out of the patched method — a handler's throwable goes to {@link Handler#failed}, not to
+     * the caller.
      */
     public static void fireEnter(int slot, String key, Object self, Object[] args) {
         Handler h = handler(slot);
@@ -106,7 +106,7 @@ public final class PatchBridge {
             try {
                 h.onEnter(key, self, args);
             } catch (Throwable t) {
-                System.err.println("[PatchBridge] enter handler " + key + " threw: " + t);
+                h.failed(t);
             }
         }
     }
@@ -126,7 +126,7 @@ public final class PatchBridge {
             try {
                 h.onExit(key, self, args, returned, thrown);
             } catch (Throwable t) {
-                System.err.println("[PatchBridge] exit handler " + key + " threw: " + t);
+                h.failed(t);
             }
         }
     }
@@ -146,7 +146,7 @@ public final class PatchBridge {
         try {
             return h.onIntercept(key, sig, self, args);
         } catch (Throwable t) {
-            System.err.println("[PatchBridge] intercept handler " + key + " threw: " + t);
+            h.failed(t);
             return null;
         }
     }
@@ -166,7 +166,7 @@ public final class PatchBridge {
         try {
             return h.onModify(key, sig, self, args, returned, thrown);
         } catch (Throwable t) {
-            System.err.println("[PatchBridge] modify handler " + key + " threw: " + t);
+            h.failed(t);
             return returned;
         }
     }

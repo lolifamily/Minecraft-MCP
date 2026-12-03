@@ -437,8 +437,8 @@ This mod's own dev runs point it at their own output, so a snippet reaches this 
 ### Non-mojmap runtimes
 
 On a Fabric intermediary, Forge Mixed-SRG or spigot runtime the mod downloads and assembles its own mapping bundle on
-first launch, caching it under `<gamedir>/.mcp-cache/<version>/`. Nothing to configure — later launches are a
-cache hit.
+first launch, caching it under `<gamedir>/.mcp-cache/<version>/`. A hybrid server's bundle also needs spigot's class
+names for its plugin jars, so it downloads those too. Nothing to configure — later launches are a cache hit.
 
 Only when the log says `auto-cache failed; … supply mcp.remap.mappings + mcp.remap.classpath manually` — the
 download or build did not complete on a runtime whose namespace *is* recognized — does the bundle have to be
@@ -522,7 +522,8 @@ For anyone reading or extending the code — the Minecraft-specific machinery is
   Fabric production needs the reverse as well: intermediary renames *classes*, so a mod jar's signatures say
   `net.minecraft.class_1937` where `mc-symbols.jar` says `Level` — one runtime class under two names, which K2
   reads as two unrelated types. The access-widen overlay renames the mod side back to mojmap, so both agree.
-  SRG and spigot rename only members, leaving class names identical already, and nothing is renamed there.
+  Spigot's own class names (`BlockPosition`) get the same treatment. SRG renames only members, so a mod jar needs
+  nothing, but a hybrid's plugin jars still spell spigot's classes on disk, so those alone are renamed there.
 - **Access-widening** — reaching closed members needs two edits, because Kotlin and the JVM disagree on
   where visibility lives: JVM `ACC_*` flags are widened on the referenced classes, **and** the
   `@kotlin.Metadata` visibility proto is flipped (the K2 frontend reads Kotlin visibility from there, not

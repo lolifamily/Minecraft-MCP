@@ -61,7 +61,7 @@ private fun dropIndexPoison(cpFiles: List<File>): List<File> {
                     .take(DEFAULT_PACKAGE_LIMIT)
                     .count() == DEFAULT_PACKAGE_LIMIT
             }
-        } catch (_: Throwable) { false }
+        } catch (_: Exception) { false }
 
     val (poison, clean) = cpFiles.partition { isObfuscatedGameJar(it) }
     if (poison.isNotEmpty()) {
@@ -117,9 +117,9 @@ private fun dedupByTypeSet(cleanCp: List<File>, kotlinFiles: List<File>): List<C
                 CpEntry(f, digest(mdType, names), digest(mdContent, rows))
             }
         }
-    } catch (_: Throwable) { CpEntry(f, null, null) }   // unreadable ⇒ keep (never silently drop a compile dependency)
+    } catch (_: Exception) { CpEntry(f, null, null) }   // unreadable ⇒ keep (never silently drop a compile dependency)
 
-    // First wins, and which one is first is ReplBridge's call: this drops entries, it never reorders them.
+    // First wins, and which one is first is ReplJars's call: this drops entries, it never reorders them.
     val seen = HashSet<String>()
     return (cleanCp + kotlinFiles).map(::scan).filter { it.typeSetKey?.let(seen::add) ?: true }
 }

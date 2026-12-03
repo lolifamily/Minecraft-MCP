@@ -3,18 +3,26 @@ pluginManagement {
         gradlePluginPortal()
         mavenCentral()
         maven { url = uri("https://maven.wagyourtail.xyz/releases") } // Unimined (common's MC provider)
-        // Plain repos, not exclusiveContent{}: Gradle 9 forbids any buildscript.repositories when pluginManagement
-        // uses exclusiveContent, and fabric/build.gradle.kts needs one to classpath Loom.
+        // Unimined's lts/1.4 snapshots, for the forceReload read that no longer breaks Isolated Projects. Only the
+        // newest snapshot build is retained there, so a timestamped pin would 404 on the next push: this floats.
+        maven {
+            url = uri("https://maven.wagyourtail.xyz/snapshots")
+            mavenContent {
+                includeGroup("xyz.wagyourtail.unimined")
+                snapshotsOnly()
+            }
+        }
         maven { name = "Fabric"; url = uri("https://maven.fabricmc.net") }               // net.fabricmc.*, fabric-loom
         maven { name = "Sponge"; url = uri("https://repo.spongepowered.org/repository/maven-public") } // org.spongepowered.*
         maven { name = "Forge"; url = uri("https://maven.minecraftforge.net") }         // net.minecraftforge.*
     }
     // Plugin versions resolve build-wide from here; the projects that apply them do so with no version. Every other
-    // plugin is deliberately absent — it rides the buildSrc classpath, a project's own buildscript{}, or an inline
-    // version in the project that applies it; see those files. A plugin listed BOTH here and on the buildSrc
-    // classpath loads twice, and the second scope dies with "No service of type ClassLoaderScope".
+    // plugin is deliberately absent — it rides the buildSrc classpath, the node's `mc` catalog, or an inline version in
+    // the project that applies it; see those files. A plugin listed BOTH here and on the buildSrc classpath loads
+    // twice, and the second scope dies with "No service of type ClassLoaderScope".
     plugins {
         id("net.neoforged.moddev") version "2.0.148"
+        id("xyz.wagyourtail.unimined") version "1.4.2-SNAPSHOT"
     }
 }
 

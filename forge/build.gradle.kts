@@ -1,15 +1,10 @@
 import net.minecraftforge.jarjar.gradle.JarJarExtension
 
 plugins {
-    // Must precede multiloader-loader: with that buildSrc precompiled script plugin applied first, the
-    // externally-resolved FG7 jar never reaches this project's plugin classloader scope and the request dies
-    // with "Plugin with id 'net.minecraftforge.gradle' not found" — on an intact, complete artifact cache.
-    id("net.minecraftforge.gradle") version "[7.0.29,8.0)"   // FG7 (stateless, mavenized toolchain)
     id("multiloader-loader")
+    id("net.minecraftforge.gradle") version "[7.0.29,8.0)"   // FG7 (stateless, mavenized toolchain)
     id("net.minecraftforge.jarjar") version "0.2.3"          // FG7: jar-in-jar is a standalone plugin
     id("net.minecraftforge.renamer") version "1.1.8"         // FG7: feeds official→srg mappings to the mixin AP
-    id("org.jetbrains.kotlin.jvm")
-    id("org.jetbrains.dokka")
 }
 
 val mcpVersions = the<mcp.McpVersions>()
@@ -112,8 +107,8 @@ dependencies {
     // ByteBuddy (core-vs-agent split: see mcp.McpRun). Compile comes from multiloader-common's compileOnly, so the
     // leaf only needs the RUNTIME half for DEV runs → runtimeOnly. jarJar below carries both into the production
     // jar; a real server gets them from there, not from this dev-only config.
-    runtimeOnly("net.bytebuddy:byte-buddy:1.18.14")
-    runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.14")
+    runtimeOnly("net.bytebuddy:byte-buddy:1.18.17")
+    runtimeOnly("net.bytebuddy:byte-buddy-agent:1.18.17")
 
     // Packaging: jar-in-jar for production-only runtime libs. byte-buddy-agent stays an intact nested jar
     // (manifest Agent-Class unchanged) so self-attach works.
@@ -132,8 +127,8 @@ dependencies {
             exclude(group = "org.jetbrains", module = "annotations")
         }
     }
-    "jarJar"("net.bytebuddy:byte-buddy:1.18.14") { jarJarExt.configure(this) { setVersion("1.18.14") } }
-    "jarJar"("net.bytebuddy:byte-buddy-agent:1.18.14") { jarJarExt.configure(this) { setVersion("1.18.14") } }
+    "jarJar"("net.bytebuddy:byte-buddy:1.18.17") { jarJarExt.configure(this) { setVersion("1.18.17") } }
+    "jarJar"("net.bytebuddy:byte-buddy-agent:1.18.17") { jarJarExt.configure(this) { setVersion("1.18.17") } }
 }
 
 // The renamer supplies the official→srg mappings the mixin AP needs, plus the whole-jar reobf.

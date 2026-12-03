@@ -14,7 +14,7 @@ import java.util.function.Supplier
  */
 class Outcome(val isError: Boolean, textFn: Supplier<String>) {
 
-    /** Constant text — nothing to defer. Also, the constructor `ReplBridge` calls from Java. */
+    /** Constant text — nothing to defer. */
     constructor(text: String, isError: Boolean) : this(isError, Supplier { text })
 
     /** Read once, by the one caller the result is for: every supplier behind it drains the eval's output
